@@ -1,0 +1,43 @@
+{
+  "name": "pubviz-publication",
+  "version": "1.2.0",
+  "description": "可复用出版主题：字号、线宽、画布与导出默认值。SKILL.md 与 scripts/vizkit.py 共用本文件。",
+  "palette": "Okabe-Ito (rules/palette.json)",
+  "font": {
+    "latin": ["DejaVu Sans"],
+    "cjk_preferred": [
+      "Noto Sans CJK SC",
+      "Source Han Sans SC",
+      "WenQuanYi Zen Hei",
+      "SimHei",
+      "Microsoft YaHei",
+      "PingFang SC"
+    ],
+    "embed_truetype": true,
+    "svg_text_editable": true
+  },
+  "figure": {
+    "default_width_mm": 89,
+    "default_height_mm": 60,
+    "max_height_mm": 240,
+    "dpi_default": 600,
+    "dpi_min": 300
+  },
+  "rcParams": {
+    "font.size": 8,
+    "axes.titlesize": 9,
+    "axes.labelsize": 8,
+    "xtick.labelsize": 7.5,
+    "ytick.labelsize": 7.5,
+    "legend.fontsize": 7,
+    "axes.linewidth": 0.6,
+    "axes.spines.top": false,
+    "axes.spines.right": false,
+    "lines.linewidth": 1.2,
+    "lines.markersize": 4,
+    "pdf.fonttype": 42,
+    "ps.fonttype": 42,
+    "svg.fonttype": "none",
+    "savefig.dpi": 600
+  }
+}
