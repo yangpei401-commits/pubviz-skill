@@ -1,0 +1,5 @@
+# pubviz runtime dependencies (tested with Python 3.10+)
+numpy>=1.24
+pandas>=2.0
+matplotlib>=3.7
+# optional: scipy>=1.10 (used for t distribution when present; otherwise internal exact t)
