@@ -1,0 +1,19 @@
+{
+  "version": "1.0.0",
+  "categorical": {
+    "name": "Okabe-Ito",
+    "colors": ["#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "#D55E00", "#F0E442", "#000000"],
+    "note": "色盲安全、灰度打印可辨；类别超过 8 时循环并同时变化形状/线型。"
+  },
+  "sequential": {
+    "name": "viridis",
+    "note": "感知均匀，色盲安全，灰度可辨。"
+  },
+  "diverging": {
+    "name": "RdBu_r",
+    "limits": [-1, 1],
+    "note": "相关矩阵使用以 0 为中心的发散色阶，正负方向明确。"
+  },
+  "markers": ["o", "s", "^", "D", "v", "P", "X", "*"],
+  "encoding_preference": "position > length > color/shape; never angle or area for comparison"
+}
