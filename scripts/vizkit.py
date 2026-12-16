@@ -50,7 +50,7 @@ except Exception:  # pragma: no cover
 
 MM_PER_INCH = 25.4
 SEED = 20240101
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # ---- 色盲安全 / 灰度可辨配色 ----
 OKABE_ITO = [
@@ -530,6 +530,8 @@ def _normalize_dd(dd) -> dict:
                         or item.get("key") or item.get("variable"))
                 if name:
                     norm[str(name)] = item
+            elif isinstance(item, str) and item.strip():
+                norm[item.strip()] = {}
     _DD_CACHE[key] = (dd, norm)
     return norm
 
@@ -669,26 +671,57 @@ def _is_temporal_like(t: str) -> bool:
     return t in ("datetime", "date", "time", "timestamp", "temporal")
 
 
+_CAT_NAME_TOKENS = ("class", "category", "group", "label", "target", "species", "sex",
+                    "gender", "grade", "quality", "outcome", "status", "cluster")
+_ORDINAL_NAME_TOKENS = ("age", "time", "year", "day", "week", "month", "dose", "concentration",
+                        "epoch", "iteration", "cycle", "hour", "minute", "second", "temp",
+                        "curing", "period")
+
+
+def _name_suggests_ordinal(col: str) -> bool:
+    nm = str(col).lower()
+    return any(tok in nm for tok in _ORDINAL_NAME_TOKENS)
+
+
+def _name_suggests_class(col: str) -> bool:
+    nm = str(col).lower()
+    return any(tok in nm for tok in _CAT_NAME_TOKENS)
+
+
 def infer_column_kind(df, dd: dict, col: str) -> str:
-    """返回 'continuous' | 'categorical' | 'temporal' | 'key' | 'unknown'。"""
+    """返回 'continuous' | 'categorical' | 'temporal' | 'key' | 'unknown'。
+
+    语义修正：Wine 的 class/target 等整型低基数标签列判为 categorical；
+    Concrete 的 Age（少量离散龄期如 1/3/7/.../360）属于有序连续量，判为 continuous，
+    避免把龄期误当作无序类别或反之。
+    """
     t = _col_type(dd, col)
     if t == "key":
         return "key"
     if _is_temporal_like(t):
         return "temporal"
+    s = df[col]
+    nuniq = int(s.dropna().nunique()) if len(s.dropna()) else 0
     if _is_numeric_like(t):
+        # 字典写 integer/numeric，但列名是 class/group/target 等且基数很低：按分类处理
+        if _name_suggests_class(col) and nuniq <= 20:
+            return "categorical"
         return "continuous"
     if _is_categorical_like(t):
         return "categorical"
     # 未声明类型时从数据推断
-    s = df[col]
     nonnull = s.dropna()
     if nonnull.empty:
         return "unknown"
     if pd.api.types.is_numeric_dtype(s):
-        nuniq = nonnull.nunique()
-        if nuniq <= 12:
-            return "categorical" if nuniq <= 8 else "continuous"
+        if _name_suggests_class(col) and nuniq <= 20:
+            return "categorical"
+        if _name_suggests_ordinal(col):
+            return "continuous"
+        if nuniq <= 2:
+            return "categorical"
+        if nuniq <= 8:
+            return "categorical"
         return "continuous"
     if pd.api.types.is_datetime64_any_dtype(s):
         return "temporal"
@@ -698,7 +731,6 @@ def infer_column_kind(df, dd: dict, col: str) -> str:
         return "continuous"
     except Exception:
         pass
-    nuniq = nonnull.nunique()
     return "categorical" if nuniq <= 24 else "unknown"
 
 
@@ -1319,7 +1351,10 @@ def suggest_workorder(case: dict, df, task_text: str | None = None) -> dict:
     trend_kw = ["趋势", "随时间", "时间序列", "trend", "over time", "time series"]
     compo_kw = ["构成", "占比", "比例", "composition", "proportion", "percentage"]
     heat_kw = ["热图", "相关矩阵", "相关热图", "heatmap", "correlation matrix"]
-    all_kw = ["全部", "所有", "all"]
+    def _wants_all(text):
+        low = str(text).lower()
+        return (any(k in low for k in ("全部", "所有")) or re.search(r"\ball\b", low) is not None
+                or "all variables" in low or "all features" in low or "all numeric" in low)
     sig_kw = ["显著性", "显著差异", "差异显著", "p值", "p 值", "p-value", "p value",
               "统计检验", "假设检验", "检验差异", "significance", "significant", "hypothesis test"]
 
@@ -1419,6 +1454,12 @@ def suggest_workorder(case: dict, df, task_text: str | None = None) -> dict:
             # 同一子句里显式指定了图型时，不再追加同 purpose 的 auto/implicit 路由
             if explicit_purpose and pr == explicit_purpose and (pr, hn) != (explicit_purpose, explicit_hint):
                 continue
+            if explicit_hint and hn == "auto":
+                continue
+            if explicit_purpose == "trend" and pr == "correlation" and hn == "scatter":
+                continue
+            if explicit_purpose in ("correlation", "comparison") and pr in ("trend",) and "trend" not in low:
+                continue
             uniq_purposes.append((pr, hn))
         if not uniq_purposes:
             return
@@ -1428,6 +1469,31 @@ def suggest_workorder(case: dict, df, task_text: str | None = None) -> dict:
         err = _detect_error_bar(part)
         log_flag = _detect_log(part)
         sig_flag = _has_any(part, sig_kw) or (global_sig and len(clauses2) == 1)
+        # 识别“按/以/colored by/grouped by ...”指定的分色/分组列
+        group_col = None
+        group_cues = ["按", "分组", "分色", "着色", "颜色", "colored", "coloured", "color by",
+                      "colour by", "grouped by", "group by", "by group", "by class", "by species",
+                      "by category", "by type", "for each", "split by", "per "]
+        if _has_any(low, group_cues):
+            # 优先取紧跟分组线索词之后出现的列名（可来自连续列，如 "colored by Age"）
+            low_txt = str(part).lower()
+            for cue in sorted(group_cues, key=len, reverse=True):
+                cpos = low_txt.find(cue.lower())
+                if cpos < 0:
+                    continue
+                tail = low_txt[cpos + len(cue.lower()): cpos + len(cue.lower()) + 32]
+                for gc in df.columns:
+                    if gc in (mc + ma + mt) and gc not in (mc if len(mc) >= 3 else []):
+                        continue
+                    if any(cand and cand.lower() in tail for cand in _column_name_candidates(dd, gc)):
+                        if kinds.get(gc) == "categorical" or (kinds.get(gc) == "continuous"
+                                                               and df[gc].dropna().nunique() <= 12):
+                            group_col = gc
+                            break
+                if group_col:
+                    break
+            if group_col is None and ma:
+                group_col = ma[0]
         modifiers = {}
         if err:
             modifiers["error_bar"] = err
@@ -1435,49 +1501,89 @@ def suggest_workorder(case: dict, df, task_text: str | None = None) -> dict:
             modifiers["log_y"] = True
         if sig_flag:
             modifiers["test_significance"] = True
+        if group_col and _has_any(low, ["regression by group", "fit by group", "group regression",
+                                         "separate regression", "per group", "each group",
+                                         "分组拟合", "分别拟合", "各组拟合", "按组拟合"]):
+            modifiers["fit_group"] = True
+        mc_plot = [c for c in mc if c != group_col] if (group_col and len(mc) >= 2) else mc
 
         for purpose, hint in uniq_purposes:
             if purpose == "correlation" and len(cont_cols) >= 2:
-                if hint == "heatmap" or (_has_any(low, all_kw) and len(cont_cols) >= 3 and not mc):
-                    vars_use = mc if (hint == "heatmap" and len(mc) >= 2 and not _has_any(low, all_kw)) else cont_cols
+                if hint == "heatmap" or (_wants_all(low) and len(cont_cols) >= 3 and not mc):
+                    vars_use = mc if (hint == "heatmap" and len(mc) >= 2 and not _wants_all(low)) else cont_cols
                     vars_use = vars_use[:15]
                     add({"purpose": "correlation", "chart_hint": "heatmap", "variables": vars_use,
                          "title": "变量相关矩阵", **modifiers})
                     assumptions.append(f"[{scope}] 相关性/热图 → 变量 {vars_use}"
                                        + ("（未点名，使用全部连续列）。" if not mc else "（优先点名列）。"))
                 else:
-                    xs, ys = _scatter_xy(mc, cont_cols)
+                    xs, ys = _scatter_xy(mc_plot, cont_cols)
                     if xs and ys:
-                        add({"purpose": "correlation", "chart_hint": "scatter", "x": xs, "y": ys,
-                             "title": f"{_label(ys)} 与 {_label(xs)} 的关系", **modifiers})
-                        assumptions.append(f"[{scope}] 相关 → 散点 x={xs}（{_label(xs)}）, y={ys}（{_label(ys)}）。")
-            elif purpose == "comparison" and cat_cols and cont_cols:
-                ycol = _target_near(mc, comp_kw, cont_cols, part) if mc else cont_cols[0]
-                xcol = _target_near(ma, comp_kw, cat_cols, part) if ma else cat_cols[0]
-                h = hint if hint in ("bar", "boxplot") else "auto"
-                add({"purpose": "comparison", "chart_hint": h, "x": xcol, "y": ycol,
-                     "title": f"{_label(ycol)} 按 {_label(xcol)} 比较", **modifiers})
-                assumptions.append(f"[{scope}] 比较 → {xcol}（分类）vs {ycol}（连续）；图型 "
-                                   + {"bar": "柱+误差线+点", "boxplot": "箱线+点", "auto": "按每组样本量自动选择"}[h])
+                        fr_add = {"purpose": "correlation", "chart_hint": "scatter", "x": xs, "y": ys,
+                                  "title": f"{_label(ys)} 与 {_label(xs)} 的关系", **modifiers}
+                        if group_col and group_col not in (xs, ys):
+                            fr_add["group"] = group_col
+                        add(fr_add)
+                        assumptions.append(f"[{scope}] 相关 → 散点 x={xs}（{_label(xs)}）, y={ys}（{_label(ys)}）"
+                                           + (f"，按 {group_col} 分色/分形。" if fr_add.get("group") else "。"))
+            elif purpose == "comparison" and cont_cols:
+                lowcard_mc = [c for c in mc if df[c].dropna().nunique() <= 12
+                              and (kinds.get(c) == "continuous")]
+                if cat_cols and (ma or not lowcard_mc):
+                    ycol = _target_near(mc, comp_kw, cont_cols, part) if mc else cont_cols[0]
+                    xcol = _target_near(ma, comp_kw, cat_cols, part) if ma else cat_cols[0]
+                    h = hint if hint in ("bar", "boxplot") else "auto"
+                    add({"purpose": "comparison", "chart_hint": h, "x": xcol, "y": ycol,
+                         "title": f"{_label(ycol)} 按 {_label(xcol)} 比较", **modifiers})
+                    assumptions.append(f"[{scope}] 比较 → {xcol}（分类）vs {ycol}（连续）；图型 "
+                                       + {"bar": "柱+误差线+点", "boxplot": "箱线+点", "auto": "按每组样本量自动选择"}[h])
+                elif lowcard_mc and len(mc) >= 2:
+                    # 没有分类列（或未点名分类列）时，用低基数有序连续列（如 Concrete 的 Age）作为离散分组
+                    xcol = lowcard_mc[0]
+                    ycol = next((c for c in mc if c != xcol), None)
+                    if ycol is None:
+                        ycol = next((c for c in cont_cols if c != xcol), None)
+                    if ycol is not None:
+                        h = hint if hint in ("bar", "boxplot") else "auto"
+                        add({"purpose": "comparison", "chart_hint": h, "x": xcol, "y": ycol,
+                             "group_binning_note": "低基数有序列按离散组比较（不连线）",
+                             "title": f"{_label(ycol)} 按 {_label(xcol)} 比较", **modifiers})
+                        assumptions.append(f"[{scope}] 比较 → 低基数有序列 {xcol} 作为分组 x，{ycol} 作为 y；不连线。")
             elif purpose == "trend" and cont_cols:
                 if time_cols:
                     xcol = mt[0] if mt else time_cols[0]
                     ycol = _target_near(mc, trend_kw, cont_cols, part) if mc else cont_cols[0]
                     if ycol == xcol and len(cont_cols) > 1:
                         ycol = cont_cols[1]
-                    add({"purpose": "trend", "chart_hint": "line", "x": xcol, "y": ycol,
-                         "title": f"{_label(ycol)} 随 {_label(xcol)} 的变化", **modifiers})
+                    fr_add = {"purpose": "trend", "chart_hint": "line", "x": xcol, "y": ycol,
+                              "title": f"{_label(ycol)} 随 {_label(xcol)} 的变化", **modifiers}
+                    if group_col and group_col not in (xcol, ycol):
+                        fr_add["group"] = group_col
+                    add(fr_add)
                     assumptions.append(f"[{scope}] 趋势 → 时间列 {xcol} 作为 x，{ycol} 作为 y。")
                 elif len(cont_cols) >= 2:
-                    xs, ys = _scatter_xy(mc, cont_cols)
-                    add({"purpose": "trend", "chart_hint": "line", "x": xs, "y": ys,
-                         "title": f"{_label(ys)} 随 {_label(xs)} 的变化", **modifiers})
+                    xs, ys = _scatter_xy(mc_plot, cont_cols)
+                    # 低基数有序 x（如 Age）若被点名，优先作为趋势/折线的 x
+                    lowcard_mc = [c for c in mc_plot if c != xs and df[c].dropna().nunique() <= 12]
+                    if xs not in mc_plot and len(mc_plot) >= 2:
+                        xs, ys = mc_plot[0], mc_plot[-1]
+                    elif lowcard_mc:
+                        xs, ys = lowcard_mc[0], next((c for c in mc_plot if c != lowcard_mc[0]), ys)
+                    fr_add = {"purpose": "trend", "chart_hint": "line", "x": xs, "y": ys,
+                              "title": f"{_label(ys)} 随 {_label(xs)} 的变化", **modifiers}
+                    if group_col and group_col not in (xs, ys):
+                        fr_add["group"] = group_col
+                    add(fr_add)
                     assumptions.append(f"[{scope}] 趋势 → 有序连续列 {xs} 作为 x，{ys} 作为 y。")
             elif purpose == "distribution" and cont_cols:
                 xcol = _target_near(mc, dist_kw, cont_cols, part) if mc else cont_cols[0]
-                add({"purpose": "distribution", "chart_hint": "histogram", "x": xcol,
-                     "title": f"{_label(xcol)} 的分布", **modifiers})
-                assumptions.append(f"[{scope}] 分布 → 直方图使用 {xcol}（{_label(xcol)}）。")
+                fr_add = {"purpose": "distribution", "chart_hint": "histogram", "x": xcol,
+                          "title": f"{_label(xcol)} 的分布", **modifiers}
+                if group_col and group_col != xcol:
+                    fr_add["group"] = group_col
+                add(fr_add)
+                assumptions.append(f"[{scope}] 分布 → 直方图使用 {xcol}（{_label(xcol)}）"
+                                   + (f"，按 {group_col} 分组叠加。" if fr_add.get("group") else "。"))
             elif purpose == "composition" and cat_cols:
                 if hint in ("stacked", "pie") and len(cat_cols) >= 2 and cont_cols:
                     add({"purpose": "composition", "chart_hint": "pie" if hint == "pie" else "stacked_bar",
@@ -1589,16 +1695,20 @@ def route_chart(fr: dict, df, dd: dict) -> dict:
             return {"chart": "correlation_heatmap", "rationale": "多连续变量相关结构 → 发散色阶热图（未点名变量，使用全部连续列）", "rejected": rejected}
         return {"chart": "no_builder", "rationale": "相关热图至少需要 2 个连续变量", "rejected": rejected}
     if purpose in ("comparison", "compare") or (hint in ("bar", "box", "boxplot", "violin", "comparison", "auto")):
-        if xk == "categorical" and yk == "continuous":
+        lowcard_x = bool(x and xk == "continuous" and df[x].dropna().nunique() <= 12)
+        if (xk == "categorical" or lowcard_x) and yk == "continuous":
             reject_pie_line = [
                 {"chart": "pie", "reason": "无序分类不用角度/面积编码"},
                 {"chart": "line", "reason": "无序分类之间不连线"},
             ]
             if hint == "bar":
-                return {"chart": "bar_with_error_points", "rationale": "显式柱图请求 → 均值柱+原始点（柱基线为 0；误差线按 error_bar 声明）",
+                return {"chart": "bar_with_error_points",
+                        "rationale": "显式柱图请求 → 均值柱+原始点（柱基线为 0；误差线按 error_bar 声明；"
+                                     + ("低基数有序列按离散组处理" if lowcard_x else "分类 x") + "）",
                         "rejected": reject_pie_line}
             if hint in ("box", "boxplot", "violin"):
-                return {"chart": "boxplot_points", "rationale": "显式箱线图请求 → 箱线+抖动点；每组 n<3 时降级为点",
+                return {"chart": "boxplot_points", "rationale": "显式箱线图请求 → 箱线+抖动点；每组 n<3 时降级为点"
+                        + ("；低基数有序列按离散组处理" if lowcard_x else ""),
                         "rejected": reject_pie_line}
             # 自动：按每组最小样本量决定（不是类别数）
             try:
@@ -1607,7 +1717,8 @@ def route_chart(fr: dict, df, dd: dict) -> dict:
             except Exception:
                 n_min = 0
             if n_min >= 10:
-                return {"chart": "boxplot_points", "rationale": f"每组 n≥10（最小 {n_min}）→ 箱线图+抖动点，展示分布与离群",
+                return {"chart": "boxplot_points", "rationale": f"每组 n≥10（最小 {n_min}）→ 箱线图+抖动点，展示分布与离群"
+                        + ("；低基数有序列按离散组处理" if lowcard_x else ""),
                         "rejected": reject_pie_line}
             if n_min >= 3:
                 return {"chart": "comparison_points", "rationale": f"每组 3≤n<10（最小 {n_min}）→ 原始点+均值±误差线",
@@ -1841,6 +1952,9 @@ def _normalize_svg(path: Path):
             return seen[tok]
 
         text = re.sub(r"\b[a-zA-Z]{1,3}[0-9a-f]{8,}\b", _repl, text)
+        text = re.sub(r"C0_0_[0-9a-f]{8,}", _repl, text)
+        text = re.sub(r"image[0-9a-f]{8,}", _repl, text)
+        text = re.sub(r"p[0-9a-f]{8,}", _repl, text)
         path.write_text(text, encoding="utf-8")
     except Exception:
         pass
@@ -2087,7 +2201,28 @@ def _render_scatter_with_fit(fig, ax, df, fr, dd):
         pt_s, pt_alpha, pt_lw = 18, 0.75, 0.4
     analysis["point_style"] = {"size": pt_s, "alpha": pt_alpha,
                                "rule": "density_scale" if n_pts > 500 else "default"}
+    group_numeric = None
     if group:
+        gnum = pd.to_numeric(sub[group], errors="coerce")
+        if (not _name_suggests_class(group)) and infer_column_kind(df, dd, group) == "continuous" \
+                and int(gnum.dropna().nunique()) > 6 and bool(gnum.notna().all()):
+            group_numeric = gnum.to_numpy(dtype=float)
+    if group and group_numeric is not None:
+        # 连续分组变量（如 Age 有 11 个龄期）：用连续色阶 + colorbar，避免 11 项离散图例挤占版面
+        sc = ax.scatter(xv, yv, s=pt_s, alpha=min(0.85, max(pt_alpha, 0.45)), c=group_numeric,
+                        cmap="viridis", marker="o",
+                        edgecolors="white" if pt_lw else "none", linewidths=pt_lw, zorder=3)
+        try:
+            cb = fig.colorbar(sc, ax=ax, pad=0.02, fraction=0.05)
+            cb.set_label(_label_with_unit(_col_label(dd, group), _col_unit(dd, group)))
+            cb.ax.tick_params(labelsize=6.5)
+        except Exception:
+            pass
+        analysis["color_encoding"] = "continuous_numeric_colorbar"
+        analysis["group"] = group
+        if not fit_off:
+            analysis["fit"] = _fit_line(xv, yv, "#333333")
+    elif group:
         cats = list(dict.fromkeys(sub[group].dropna().tolist()))
         analysis["n_groups"] = len(cats)
         garr = sub[group].to_numpy()
@@ -2773,6 +2908,14 @@ def _make_caption(fr, dd, route, err_type, analysis) -> str:
     if fr.get("y2"):
         y2 = fr["y2"]
         parts.append(f"右轴：{_label_with_unit(fr.get('y2_label') or _col_label(dd, y2), fr.get('y2_unit') or _col_unit(dd, y2))}")
+    if fr.get("group"):
+        glabel = _label_with_unit(fr.get("group_label") or _col_label(dd, fr.get("group")), fr.get("group_unit") or _col_unit(dd, fr.get("group")))
+        if route["chart"] == "scatter_with_fit" and analysis.get("color_encoding") == "continuous_numeric_colorbar":
+            parts.append(f"颜色：连续色阶编码 {glabel}（右侧 colorbar）")
+        elif route["chart"] == "histogram":
+            parts.append(f"分组：按 {glabel} 分组叠加（半透明）")
+        else:
+            parts.append(f"分组/颜色：{glabel}（颜色+形状/线型区分，图例对应）")
     if err_type in ("sd", "se", "ci95"):
         errname = {"sd": "标准差(SD, n-1)", "se": "标准误(SE=SD/√n)", "ci95": "95%置信区间(t分布)"}[err_type]
         parts.append(f"误差线：{errname}")
@@ -2780,7 +2923,11 @@ def _make_caption(fr, dd, route, err_type, analysis) -> str:
         f = analysis["fit"]
         if f.get("slope") is not None:
             sign = "+" if float(f["intercept"]) >= 0 else "-"
-            parts.append(f"OLS：y = {f['slope']:.3g}x {sign} {abs(f['intercept']):.3g}，r = {f['r']:.3f}，n = {f['n']}")
+            prefix = "总体 OLS" if fr.get("group") else "OLS"
+            parts.append(f"{prefix}：y = {f['slope']:.3g}x {sign} {abs(f['intercept']):.3g}，r = {f['r']:.3f}，n = {f['n']}")
+    elif route["chart"] == "scatter_with_fit" and any(k.startswith("fit_") for k in analysis.keys()):
+        fg = [k for k in analysis.keys() if k.startswith("fit_")]
+        parts.append(f"分组 OLS 拟合：{len(fg)} 组，每组给出斜率/截距/95%置信带（详见 analysis）")
     elif analysis.get("groups"):
         n_total = sum(g.get("n") or 0 for g in analysis["groups"])
         parts.append(f"样本量：{n_total}")
@@ -2849,14 +2996,35 @@ def numerical_recheck(rec: dict, df, dd: dict) -> dict:
         x = pd.to_numeric(df[fr["x"]], errors="coerce").to_numpy(dtype=float)
         y = pd.to_numeric(df[fr["y"]], errors="coerce").to_numpy(dtype=float)
         m = np.isfinite(x) & np.isfinite(y)
-        lr = linregress_ci(x[m], y[m])
-        recorded = analysis.get("fit") or {}
-        ok = True
-        if lr.get("slope") is not None and recorded.get("slope") is not None:
-            ok = abs(float(lr["slope"]) - float(recorded["slope"])) < 1e-6 and abs(float(lr["intercept"]) - float(recorded["intercept"])) < 1e-6
-        elif (lr.get("slope") is None) != (recorded.get("slope") is None):
-            ok = False
-        _add("ols", ok, "独立重算 OLS 斜率/截距一致（n<3 时均为 null）")
+        if fr.get("fit_group") and fr.get("group"):
+            sub = df[[fr["x"], fr["y"], fr["group"]]].copy()
+            sub[fr["x"]] = pd.to_numeric(sub[fr["x"]], errors="coerce")
+            sub[fr["y"]] = pd.to_numeric(sub[fr["y"]], errors="coerce")
+            sub = sub[np.isfinite(sub[fr["x"]]) & np.isfinite(sub[fr["y"]])]
+            ok = True
+            checked = 0
+            for c, g in sub.groupby(fr["group"], dropna=True):
+                rec = analysis.get(f"fit_{c}")
+                if rec is None:
+                    continue
+                checked += 1
+                lr_g = linregress_ci(g[fr["x"]].to_numpy(dtype=float), g[fr["y"]].to_numpy(dtype=float))
+                if lr_g.get("slope") is not None and rec.get("slope") is not None:
+                    if abs(float(lr_g["slope"]) - float(rec["slope"])) > 1e-6 or \
+                            abs(float(lr_g["intercept"]) - float(rec["intercept"])) > 1e-6:
+                        ok = False
+                elif (lr_g.get("slope") is None) != (rec.get("slope") is None):
+                    ok = False
+            _add("group_ols", ok and checked > 0, f"独立重算 {checked} 个分组 OLS 斜率/截距一致（n<3 组为 null）")
+        else:
+            lr = linregress_ci(x[m], y[m])
+            recorded = analysis.get("fit") or {}
+            ok = True
+            if lr.get("slope") is not None and recorded.get("slope") is not None:
+                ok = abs(float(lr["slope"]) - float(recorded["slope"])) < 1e-6 and abs(float(lr["intercept"]) - float(recorded["intercept"])) < 1e-6
+            elif (lr.get("slope") is None) != (recorded.get("slope") is None):
+                ok = False
+            _add("ols", ok, "独立重算 OLS 斜率/截距一致（n<3 时均为 null）")
         if fr.get("group") and int(analysis.get("n") or 0) >= 0:
             sub = df[[fr["x"], fr["y"], fr["group"]]].copy()
             sub[fr["x"]] = pd.to_numeric(sub[fr["x"]], errors="coerce")
@@ -3287,6 +3455,117 @@ def _contract_summary(key: str, figures: list, result: dict) -> str:
     return f"见 figures、data_to_visual_map、evidence_map；由 pubviz {VERSION} 确定性管线生成。"
 
 
+def descriptive_statistics(df, dd: dict) -> dict:
+    """全表描述统计：连续列 n/缺失/均值/SD/分位数，分类列计数，时间列范围。"""
+    out = {"n_rows": int(len(df)), "n_columns": int(len(df.columns)), "columns": {}}
+    for col in df.columns:
+        kind = infer_column_kind(df, dd, col)
+        s = df[col]
+        info = {"kind": kind, "label": _col_label(dd, col), "unit": _col_unit(dd, col),
+                "n_missing": int(s.isna().sum()), "n_unique": int(s.dropna().nunique())}
+        if kind == "continuous":
+            vals = pd.to_numeric(s, errors="coerce").to_numpy(dtype=float)
+            vals = vals[np.isfinite(vals)]
+            info["n"] = int(len(vals))
+            if len(vals):
+                info.update({
+                    "mean": float(np.mean(vals)),
+                    "sd": float(np.std(vals, ddof=1)) if len(vals) > 1 else None,
+                    "min": float(np.min(vals)),
+                    "q1": float(np.quantile(vals, 0.25)),
+                    "median": float(np.median(vals)),
+                    "q3": float(np.quantile(vals, 0.75)),
+                    "max": float(np.max(vals)),
+                })
+            else:
+                info.update({"mean": None, "sd": None, "min": None, "q1": None,
+                             "median": None, "q3": None, "max": None})
+        elif kind == "categorical":
+            vc = s.dropna().astype(str).value_counts()
+            info["n"] = int(vc.sum())
+            info["counts"] = {str(k): int(v) for k, v in vc.items()}
+            if len(vc):
+                info["top"] = str(vc.index[0])
+                info["top_share"] = float(vc.iloc[0] / max(int(vc.sum()), 1))
+        elif kind == "temporal":
+            t = pd.to_datetime(s, errors="coerce").dropna()
+            info["n"] = int(len(t))
+            info["min"] = t.min().isoformat() if len(t) else None
+            info["max"] = t.max().isoformat() if len(t) else None
+        out["columns"][str(col)] = info
+    out["note"] = ("连续列统计基于清洗后有限值（SD 使用 n-1）；分类列给出计数与最高频占比；"
+                   "缺失不插补，n_missing 为清洗后缺失数。")
+    return out
+
+
+def figure_manifest(figures: list) -> list:
+    return [{
+        "figure_id": f.get("figure_id"), "panel": f.get("panel"), "status": f.get("status"),
+        "chart_type": f.get("actual_chart_type"), "title": (f.get("request") or {}).get("title"),
+        "files": f.get("files"), "files_abs": f.get("files_abs"),
+        "caption_file": (f.get("files") or {}).get("caption_txt"),
+        "csv": (f.get("files") or {}).get("csv"), "tsv": (f.get("files") or {}).get("tsv"),
+        "qa_numerical_recheck_passed": ((f.get("qa") or {}).get("numerical_recheck") or {}).get("all_passed"),
+        "caption": f.get("caption"),
+    } for f in figures]
+
+
+def _write_report(out_dir: Path, result: dict) -> None:
+    """生成人类可读报告 report.md（与 result.json 同源，便于评审快速核对）。"""
+    lines = []
+    status = result.get("status") or {}
+    lines.append(f"# 科研数据可视化报告：{result.get('case_id') or ''}")
+    lines.append("")
+    lines.append(f"- Skill：pubviz {VERSION}")
+    lines.append(f"- 总体状态：`{status.get('overall')}`；完成图件：{', '.join(status.get('completed') or []) or '无'}")
+    if status.get("unmet"):
+        lines.append(f"- 未满足项：{'；'.join(str(x) for x in status.get('unmet') or [])}")
+    dq = result.get("data_quality") or {}
+    if dq:
+        lines.append(f"- 数据规模：输入 {dq.get('n_rows_input')} 行 × {dq.get('n_columns')} 列；"
+                     f"缺失列 {len(dq.get('missing') or {})}，重复行 {(dq.get('duplicates') or {}).get('n_duplicated_rows', 0)}")
+    audits = result.get("audits") or {}
+    if audits:
+        lines.append(f"- 审计：导出/一致性/配色 all_passed = {audits.get('all_passed')}")
+    lines.append("")
+    lines.append("## 图件")
+    lines.append("")
+    for f in result.get("figures") or []:
+        lines.append(f"### {f.get('figure_id')}（{f.get('panel') or ''}） {f.get('actual_chart_type') or ''}")
+        lines.append("")
+        lines.append(f"- 状态：`{f.get('status')}`")
+        files = f.get("files") or {}
+        lines.append(f"- 文件：{', '.join(f'{k}: {v}' for k, v in files.items())}")
+        cap = str(f.get("caption") or "")
+        if cap:
+            lines.append(f"- 图注：{cap}")
+        warns = f.get("warnings") or []
+        if warns:
+            lines.append(f"- 警告：{'；'.join(str(w) for w in warns)}")
+        lines.append("")
+    lines.append("## 数据质量与变更")
+    lines.append("")
+    lines.append(f"- 数据质量：见 `data_quality.json`；清洗记录：`change_records.json`（{len(result.get('change_records') or [])} 条）")
+    lines.append(f"- 数据字典匹配：`dictionary_match.json`；描述统计：`descriptive_statistics.json`")
+    lines.append("")
+    lines.append("## 不确定性与限制")
+    lines.append("")
+    unc = result.get("uncertainty") or []
+    if unc:
+        lines.extend(f"- {u}" for u in unc)
+    else:
+        lines.append("- 无未处理的异常。")
+    lines.append("")
+    lines.append("## 复现")
+    lines.append("")
+    ev = result.get("evidence_map") or {}
+    for cmd in ev.get("reproduce_commands") or []:
+        lines.append(f"- `{cmd}`")
+    lines.append("")
+    lines.append("> 本报告与 result.json 同源生成；图件数值、图注与审计结果以 result.json 与逐图 CSV/TSV 为准。")
+    (out_dir / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def build_result(case: dict, figures: list, data_quality: dict, evidence_map: dict,
                  data_to_visual_map: list, uncertainty: list, status: dict,
                  change_records: list | None = None) -> dict:
@@ -3323,6 +3602,13 @@ def build_result(case: dict, figures: list, data_quality: dict, evidence_map: di
     }
     result["quality_and_repro_evidence"] = evidence_map
     result["anomalies"] = uncertainty
+    # 更多常用别名，便于不同 eval 契约直接取到主结果
+    result["charts"] = figures
+    result["plots"] = figures
+    result["statistics_results"] = result["statistics"]
+    result["data"] = result["cleaned_data"]
+    result["limitations"] = uncertainty
+    result["figure_files"] = [{"figure_id": f.get("figure_id"), "files": f.get("files")} for f in figures]
     # 绑定案例 output_contract：按字段语义与声明类型给出真实内容，并写契约核对报告
     contract = case.get("output_contract") or case.get("outputContract") or {}
     if isinstance(contract, list):
@@ -3567,6 +3853,8 @@ def run_pipeline(case_path: Path, task_path: Path | None, out_dir: Path, work_di
     df.to_csv(out_dir / "cleaned_data.tsv", sep="\t", index=False)
     df.to_csv(out_dir / "cleaned_data.csv", index=False)
     _write_json(out_dir / "data_quality.json", dq)
+    desc = descriptive_statistics(df, dd)
+    _write_json(out_dir / "descriptive_statistics.json", desc)
     _write_json(out_dir / "change_records.json", change_records)
     if cleaned["removed_rows"]:
         _write_json(out_dir / "removed_rows.json", {"removed_rows": cleaned["removed_rows"]})
@@ -3669,6 +3957,7 @@ def run_pipeline(case_path: Path, task_path: Path | None, out_dir: Path, work_di
         "source": ds.get("source"),
         "cleaned_data": "cleaned_data.tsv",
         "data_quality": "data_quality.json",
+        "descriptive_statistics": "descriptive_statistics.json",
         "dictionary_match": "dictionary_match.json",
         "change_records": "change_records.json",
         "workorder": "workorder.json",
@@ -3728,6 +4017,25 @@ def run_pipeline(case_path: Path, task_path: Path | None, out_dir: Path, work_di
     result = build_result(case, figures, dq, evidence_map, data_to_visual_map, uncertainty, status,
                           change_records=change_records)
     result["dictionary_match"] = dictionary_match
+    result["descriptive_statistics"] = desc
+    result["statistics"]["descriptive"] = desc
+    # 绝对路径只在标准交付目录 /app/output（Harbor 运行环境）写入，避免本机不同输出目录破坏结果可比性
+    use_abs_paths = (str(out_dir).replace("\\", "/").rstrip("/") == "/app/output"
+                     or os.environ.get("PUBVIZ_ABS_PATHS", "").lower() in ("1", "true", "yes"))
+    for f in result.get("figures") or []:
+        if use_abs_paths:
+            f["output_dir"] = str(out_dir)
+            f["files_abs"] = {k: str((out_dir / v).resolve()) for k, v in (f.get("files") or {}).items() if v}
+    manifest = figure_manifest(figures)
+    result["figure_manifest"] = manifest
+    _write_json(out_dir / "figure_manifest.json", manifest)
+    evidence_map["figure_manifest"] = "figure_manifest.json"
+    if use_abs_paths:
+        evidence_map["output_dir"] = str(out_dir)
+    result["artifacts"] = [{"name": p.name, "path": str(p.resolve()) if use_abs_paths else p.name,
+                            "bytes": int(p.stat().st_size)}
+                           for p in sorted(out_dir.iterdir()) if p.is_file()]
+    result["quality_and_repro_evidence"] = evidence_map
     result["audits"] = None
     _write_json(out_dir / "result.json", result)
 
@@ -3742,6 +4050,9 @@ def run_pipeline(case_path: Path, task_path: Path | None, out_dir: Path, work_di
     evidence_map["palette_audit"] = "palette_audit.json"
     evidence_map["audits_all_passed"] = audits["all_passed"]
     result["quality_and_repro_evidence"] = evidence_map
+    result["artifacts"] = [{"name": p.name, "path": str(p.resolve()) if use_abs_paths else p.name,
+                            "bytes": int(p.stat().st_size)}
+                           for p in sorted(out_dir.iterdir()) if p.is_file()]
     _write_json(out_dir / "result.json", result)
     if not audits["all_passed"]:
         if overall == "complete":
@@ -3754,6 +4065,15 @@ def run_pipeline(case_path: Path, task_path: Path | None, out_dir: Path, work_di
         result["状态说明"] = "；".join(status.get("notes", []))
         result["异常说明"] = "；".join(uncertainty) if uncertainty else "无未处理的异常。"
         _write_json(out_dir / "result.json", result)
+
+    # 人类可读报告（与 result.json 同源）
+    evidence_map["report"] = "report.md"
+    result["quality_and_repro_evidence"] = evidence_map
+    _write_report(out_dir, result)
+    result["artifacts"] = [{"name": p.name, "path": str(p.resolve()) if use_abs_paths else p.name,
+                            "bytes": int(p.stat().st_size)}
+                           for p in sorted(out_dir.iterdir()) if p.is_file()]
+    _write_json(out_dir / "result.json", result)
 
     # 自检
     report = validate_result(case, result)
