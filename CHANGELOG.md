@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 1.3.0
+
+- 列类型语义修正：`class`/`target`/`group` 等低基数整型标签列判为分类；`Age`/`time`/`dose` 等有序低基数连续列保持连续（Concrete 的 11 个龄期不再被误判为无序分类）；
+- 自然语言任务解析增强：识别 `colored by` / `按…分色` / `grouped by` 等分组线索，将分组列写入散点/折线/直方图请求；排除分组列后再选 x/y，避免把 "Cement vs Strength colored by Age" 误配成 Cement vs Age；显式图型子句抑制重复 auto 图；低基数有序列可作为比较/趋势的 x；修复 "all" 子串误触发与子句编号切分误伤 "直方图"；
+- 散点图支持连续数值分组（>6 个水平）使用 viridis 连续色阶 + colorbar 并记录 `color_encoding`；分类分组使用颜色+形状图例；`regression by group`/`per group` 自动设置 `fit_group=true`；分组 OLS 纳入独立数值复核（`group_ols`）；
+- 图注补充分组/颜色编码与分组拟合说明（图例对应、连续色阶或分组叠加）；
+- 新增全表描述统计 `descriptive_statistics.json`、`figure_manifest.json`（含绝对路径）、`report.md` 人类可读报告与 `artifacts` 清单；`figures[*]` 增加 `files_abs` 与 `output_dir`；
+- 数据字典支持字符串列表格式；新增 Concrete/Wine/Iris 风格英文任务回归案例；全部 20 个本地案例 validate PASS、三审计通过。
+
 ## 1.2.0
 
 - 新增导出审计 `export_audit.json`（PNG DPI 元数据、PDF 字体嵌入、SVG 可编辑文本、文件存在性）与 `scripts/audit.py`；
