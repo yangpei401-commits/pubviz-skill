@@ -41,7 +41,7 @@ python3 -B scripts/pipeline.py --case examples/min_example/input/case.json --out
    ```bash
    python3 -B /skills/weekly-skill/scripts/suggest_workorder.py --case /input/case.json --out /app/work/case.json
    ```
-   支持按编号/分号/句号/问号等多子句拆解，逐句识别被点名列、图型与误差线（如"箱线图""柱状图""直方图""散点图""折线图""双轴图"），显式图型优先、避免同句重复出图；列匹配同时尝试字典 label、列名、aliases 及剥离括号单位后的写法。所有假设写入 `_workorder_assumptions`。映射示例：
+   支持按编号/分号/句号/问号等多子句拆解，逐句识别被点名列、图型与误差线（如"箱线图""柱状图""直方图""散点图""折线图""双轴图"），显式图型优先、避免同句重复出图；识别 `colored by`/`按…分色`/`grouped by` 等分组线索，将其写入 `group` 并在选择散点/折线 x、y 时排除分组列；`regression by group`/`per group` 自动启用分组拟合；低基数有序连续列（如 Concrete 的 `Age`）可作为比较/趋势的 x，或以连续色阶+colorbar 作为散点颜色。列匹配同时尝试字典 label、列名、aliases、剥离括号单位后的写法与字符串列表字典。所有假设写入 `_workorder_assumptions`。映射示例：
    - "比较三种基因型表达量差异，误差线用标准误" → `comparison, x=基因型, y=表达量, error_bar=se`；均值柱+原始点，拒绝饼图。
    - "花瓣长宽的关联按物种分色，给拟合与置信带" → `correlation, scatter, fit_group=true`。
    - "看全部变量相关结构" → `heatmap`（变量未点名则用全部连续列并记录）。
@@ -106,9 +106,8 @@ python3 -B /skills/weekly-skill/scripts/audit.py --out /app/output
 
 ## 输出
 
-`result.json`（`skill.version=1.2.0`）保留 `case_id` 与原输出契约，并包含：
-
-- `figures`：逐图路由、实际图型、选择/拒绝理由、误差线语义、文件与哈希、分析（均值/SD/SE/CI/中位数/四分位、OLS、相关矩阵、p 值、双轴/点样式）、图注、数值复核（`all_passed` 与逐项 checks）、排除行统计、`warnings`、`layout_adjustment`、`format_gaps`、字体回退标记；
+- `descriptive_statistics` / `descriptive_statistics.json`：全表连续列 n/均值/SD/分位数、分类列计数与最高频占比、时间列范围（清洗后有限值，不插补）；`figure_manifest.json`：图件 ID/面板/图型/文件/绝对路径/图注/QA；`report.md`：与 `result.json` 同源的人类可读报告；`artifacts`：输出目录文件清单（含绝对路径与字节数）；
+- `figures`：逐图路由、实际图型、选择/拒绝理由、误差线语义、文件与哈希、分析（均值/SD/SE/CI/中位数/四分位、OLS、分组拟合、相关矩阵、p 值、双轴/点样式、`color_encoding`）、图注、数值复核（`all_passed` 与逐项 checks）、排除行统计、`warnings`、`layout_adjustment`、`format_gaps`、字体回退标记；
 - `data_to_visual_map`：源列 → 视觉通道映射（位置/右轴/长度/颜色/形状/分面），可回指 `figure_N.csv`；
 - `change_records`：清洗、类型转换、哨兵/缺失替换、重复保留、逐图排除行、字典模糊匹配与布局调整的逐条记录；
 - `dictionary_match`、`contract_report`、`audits`（export/artifact/palette 三审计摘要与 `all_passed`）；
