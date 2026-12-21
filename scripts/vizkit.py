@@ -50,7 +50,7 @@ except Exception:  # pragma: no cover
 
 MM_PER_INCH = 25.4
 SEED = 20240101
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 # ---- 色盲安全 / 灰度可辨配色 ----
 OKABE_ITO = [
@@ -1172,11 +1172,32 @@ def compute_group_significance(df, x: str, y: str, alpha: float = 0.05) -> dict:
     if any(len(s) < 2 for s in samples):
         out["warnings"].append("存在样本量 <2 的组，无法计算组间检验")
         return out
+    def _cohen_d(a, b):
+        if len(a) < 2 or len(b) < 2:
+            return None
+        va, vb = float(np.var(a, ddof=1)), float(np.var(b, ddof=1))
+        sp = math.sqrt(((len(a) - 1) * va + (len(b) - 1) * vb) / max(len(a) + len(b) - 2, 1))
+        if sp <= 0:
+            return None
+        return float((np.mean(a) - np.mean(b)) / sp)
     pairs_raw = []
     for i in range(k):
         for j in range(i + 1, k):
             res = welch_ttest(samples[i], samples[j])
+            d = _cohen_d(samples[i], samples[j])
+            res["cohen_d"] = round(d, 4) if d is not None else None
+            if d is not None and len(samples[i]) + len(samples[j]) > 3:
+                jcorr = 1.0 - 3.0 / (4.0 * (len(samples[i]) + len(samples[j])) - 9.0)
+                res["hedges_g"] = round(d * jcorr, 4)
+            else:
+                res["hedges_g"] = None
             pairs_raw.append({"pair": [names[i], names[j]], **res})
+    all_vals = np.concatenate(samples)
+    grand = float(np.mean(all_vals)) if len(all_vals) else 0.0
+    ss_total = float(np.sum((all_vals - grand) ** 2)) if len(all_vals) else 0.0
+    ss_between = float(sum(len(s) * (np.mean(s) - grand) ** 2 for s in samples))
+    eta_sq = (ss_between / ss_total) if ss_total > 0 else None
+    out["eta_squared"] = round(eta_sq, 4) if eta_sq is not None else None
     if k == 2:
         out["method"] = "Welch two-sample t-test (two-sided)"
         out["overall"] = pairs_raw[0]
@@ -1854,6 +1875,26 @@ def load_theme() -> dict:
     return _THEME_CACHE
 
 
+_EXPORT_SPEC_CACHE = {}
+
+
+def load_export_spec() -> dict:
+    """读取 rules/export_spec.json（导出规范阈值）；缺失时使用保守默认值。"""
+    if _EXPORT_SPEC_CACHE:
+        return _EXPORT_SPEC_CACHE
+    spec_path = Path(__file__).resolve().parent.parent / "rules" / "export_spec.json"
+    spec = {}
+    try:
+        if spec_path.exists():
+            spec = _load_json(spec_path)
+    except Exception:
+        spec = {}
+    if not isinstance(spec, dict):
+        spec = {}
+    _EXPORT_SPEC_CACHE.update(spec)
+    return _EXPORT_SPEC_CACHE
+
+
 def _setup_style(cjk: bool = True):
     """设置出版风格；从 rules/theme.json 读取主题，始终尝试启用可用 CJK 字体。"""
     theme = load_theme()
@@ -2208,17 +2249,33 @@ def _render_scatter_with_fit(fig, ax, df, fr, dd):
                 and int(gnum.dropna().nunique()) > 6 and bool(gnum.notna().all()):
             group_numeric = gnum.to_numpy(dtype=float)
     if group and group_numeric is not None:
-        # 连续分组变量（如 Age 有 11 个龄期）：用连续色阶 + colorbar，避免 11 项离散图例挤占版面
+        # 连续分组变量（如 Age 有 11 个龄期）：用连续色阶 + 矢量 colorbar，避免 11 项离散图例挤占版面
         sc = ax.scatter(xv, yv, s=pt_s, alpha=min(0.85, max(pt_alpha, 0.45)), c=group_numeric,
                         cmap="viridis", marker="o",
                         edgecolors="white" if pt_lw else "none", linewidths=pt_lw, zorder=3)
         try:
-            cb = fig.colorbar(sc, ax=ax, pad=0.02, fraction=0.05)
-            cb.set_label(_label_with_unit(_col_label(dd, group), _col_unit(dd, group)))
-            cb.ax.tick_params(labelsize=6.5)
+            from matplotlib.patches import Rectangle
+            cax = ax.inset_axes([1.045, 0.0, 0.04, 1.0])
+            vmin, vmax = float(np.nanmin(group_numeric)), float(np.nanmax(group_numeric))
+            if vmax <= vmin:
+                vmax = vmin + 1.0
+            n_bins = 64
+            cmap = plt.get_cmap("viridis")
+            for i in range(n_bins):
+                y0 = vmin + (vmax - vmin) * i / n_bins
+                y1 = vmin + (vmax - vmin) * (i + 1) / n_bins
+                cax.add_patch(Rectangle((0, y0), 1, y1 - y0, color=cmap((i + 0.5) / n_bins), linewidth=0))
+            cax.set_xlim(0, 1)
+            cax.set_ylim(vmin, vmax)
+            cax.set_xticks([])
+            cax.yaxis.tick_right()
+            cax.set_yticks(np.linspace(vmin, vmax, 5))
+            cax.tick_params(labelsize=6.2, length=2, width=0.4)
+            cax.set_ylabel(_label_with_unit(_col_label(dd, group), _col_unit(dd, group)), fontsize=7)
         except Exception:
             pass
         analysis["color_encoding"] = "continuous_numeric_colorbar"
+        analysis["colorbar_kind"] = "vector_rectangles"
         analysis["group"] = group
         if not fit_off:
             analysis["fit"] = _fit_line(xv, yv, "#333333")
@@ -2429,6 +2486,30 @@ def _render_stacked_bar(fig, ax, df, fr, dd):
             "total": float(np.nansum(pd.to_numeric(df[y], errors="coerce").to_numpy(dtype=float)))}
 
 
+def _add_vector_colorbar(ax, vmin, vmax, cmap_name, label, n_bins=64, label_fontsize=7, tick_fs=6.2):
+    """用细矩形绘制纯矢量色条（SVG 中不产生 <image>/base64）。"""
+    try:
+        from matplotlib.patches import Rectangle
+        cax = ax.inset_axes([1.045, 0.0, 0.04, 1.0])
+        if vmax <= vmin:
+            vmax = vmin + 1.0
+        cmap = plt.get_cmap(cmap_name)
+        for i in range(n_bins):
+            y0 = vmin + (vmax - vmin) * i / n_bins
+            y1 = vmin + (vmax - vmin) * (i + 1) / n_bins
+            cax.add_patch(Rectangle((0, y0), 1, y1 - y0, color=cmap((i + 0.5) / n_bins), linewidth=0))
+        cax.set_xlim(0, 1)
+        cax.set_ylim(vmin, vmax)
+        cax.set_xticks([])
+        cax.yaxis.tick_right()
+        cax.set_yticks(np.linspace(vmin, vmax, 5))
+        cax.tick_params(labelsize=tick_fs, length=2, width=0.4)
+        cax.set_ylabel(label, fontsize=label_fontsize)
+        return cax
+    except Exception:
+        return None
+
+
 def _render_correlation_heatmap(fig, ax, df, fr, dd):
     cols = fr.get("variables") if isinstance(fr.get("variables"), list) else None
     if not cols:
@@ -2442,16 +2523,20 @@ def _render_correlation_heatmap(fig, ax, df, fr, dd):
     labels = [re.sub(r"\s*\([^)]*\)", "", str(l)) for l in labels]
     cmap = plt.get_cmap(DIVERGING_CMAP).copy()
     cmap.set_bad("#E6E6E6")
-    im = ax.imshow(np.ma.masked_invalid(mat), cmap=cmap, vmin=-1.0, vmax=1.0, aspect="auto")
     n = len(cols)
+    # 用 pcolormesh + 矢量色条，避免 SVG 中嵌入位图（纯矢量可编辑）
+    im = ax.pcolormesh(np.arange(n + 1) - 0.5, np.arange(n + 1) - 0.5, np.ma.masked_invalid(mat),
+                       cmap=cmap, vmin=-1.0, vmax=1.0, shading="flat",
+                       edgecolors="#FFFFFF", linewidth=0.4)
+    ax.set_xlim(-0.5, n - 0.5)
+    ax.set_ylim(n - 0.5, -0.5)
     fs = float(max(4.5, min(7.5, 7.5 - (n - 5) * 0.25))) if n > 5 else 7.5
     ax.set_xticks(range(n))
     ax.set_xticklabels(labels, rotation=90)
     ax.set_yticks(range(n))
     ax.set_yticklabels(labels)
     ax.tick_params(axis="both", labelsize=fs)
-    cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-    cbar.set_label("Pearson r")
+    _add_vector_colorbar(ax, -1.0, 1.0, DIVERGING_CMAP, "Pearson r")
     annotate = n <= 12
     ann_fs = float(max(4.0, min(6.5, 6.5 - max(0, n - 6) * 0.25)))
     if annotate:
@@ -3177,7 +3262,9 @@ def audit_palette(colors=None) -> dict:
 
 def _png_info(path: Path) -> dict:
     data = path.read_bytes()
-    out = {"valid_header": data[:8] == b"\x89PNG\r\n\x1a\n", "width": None, "height": None, "dpi": None}
+    out = {"valid_header": data[:8] == b"\x89PNG\r\n\x1a\n", "width": None, "height": None,
+           "dpi": None, "dpi_x": None, "dpi_y": None, "size_bytes": len(data),
+           "pixel_stats": {}, "is_blank": None}
     if len(data) >= 24 and out["valid_header"]:
         out["width"] = int.from_bytes(data[16:20], "big")
         out["height"] = int.from_bytes(data[20:24], "big")
@@ -3188,27 +3275,85 @@ def _png_info(path: Path) -> dict:
         body = data[pos + 8:pos + 8 + ln]
         if typ == b"pHYs" and len(body) >= 9:
             ppu_x = int.from_bytes(body[0:4], "big")
+            ppu_y = int.from_bytes(body[4:8], "big")
             unit = body[8]
             if unit == 1:
-                out["dpi"] = round(ppu_x * 0.0254, 2)
+                out["dpi_x"] = round(ppu_x * 0.0254, 2)
+                out["dpi_y"] = round(ppu_y * 0.0254, 2)
+                out["dpi"] = out["dpi_x"]
             break
         if typ == b"IDAT":
             break
         pos += 12 + ln
+    try:
+        spec = load_export_spec()
+        min_std = float(((spec.get("png") or {}).get("min_std")) or 0.004)
+        min_nonwhite = float(((spec.get("png") or {}).get("min_nonwhite_fraction")) or 0.002)
+        arr = None
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                if im.mode not in ("RGB", "L"):
+                    im = im.convert("RGB")
+                im.thumbnail((800, 800))
+                arr = np.asarray(im, dtype=float) / 255.0
+        except Exception:
+            try:
+                arr = np.asarray(matplotlib.image.imread(str(path)), dtype=float)
+                if arr.ndim == 3 and arr.shape[2] >= 3:
+                    arr = arr[..., :3]
+                arr = arr[::4, ::4]
+            except Exception:
+                arr = None
+        if arr is not None:
+            if arr.ndim == 3:
+                lum = 0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]
+            else:
+                lum = arr
+            std = float(np.nanstd(lum))
+            nonwhite = float(np.nanmean(lum < 0.985))
+            out["pixel_stats"] = {"std": round(std, 5),
+                                  "nonwhite_fraction": round(nonwhite, 5),
+                                  "shape": list(arr.shape)}
+            out["is_blank"] = bool(std < min_std or nonwhite < min_nonwhite)
+    except Exception as exc:
+        out["pixel_stats"] = {"error": str(exc)}
+    if out.get("dpi_x") and out.get("width"):
+        out["width_mm"] = round(out["width"] / out["dpi_x"] * 25.4, 2)
+    if out.get("dpi_y") and out.get("height"):
+        out["height_mm"] = round(out["height"] / out["dpi_y"] * 25.4, 2)
     return out
 
 
 def _pdf_info(path: Path) -> dict:
     data = path.read_bytes()
+    txt = data.decode("latin-1", errors="replace")
+    boxes = re.findall(r"/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]", txt)
+    width_mm = height_mm = None
+    if boxes:
+        try:
+            x0, y0, x1, y1 = [float(v) for v in boxes[0]]
+            width_mm = round(abs(x1 - x0) * 25.4 / 72.0, 2)
+            height_mm = round(abs(y1 - y0) * 25.4 / 72.0, 2)
+        except Exception:
+            pass
+    page_markers = len(re.findall(r"/Type\s*/Page(?!s)\b", txt))
     return {
         "valid_header": data[:5] == b"%PDF-",
         "size_bytes": len(data),
         "font_files_embedded": data.count(b"/FontFile2") + data.count(b"/FontFile3"),
-        "has_truetype": b"/TrueType" in data,
-        "has_type0": b"/Type0" in data,
-        "has_type3": b"/Type3" in data,
-        "page_markers": data.count(b"/Type /Page") + data.count(b"/Type/Page"),
+        "has_truetype": "/TrueType" in txt,
+        "has_type0": "/Type0" in txt,
+        "has_type3": "/Type3" in txt,
+        "page_markers": page_markers,
+        "pages": max(page_markers, 1),
+        "media_boxes": boxes[:3],
+        "page_width_mm": width_mm,
+        "page_height_mm": height_mm,
+        "has_title": "/Title" in txt,
+        "has_author": "/Author" in txt,
         "font_embedded": (data.count(b"/FontFile2") + data.count(b"/FontFile3")) > 0,
+        "normalized_dates": b"20000101000000" in data,
     }
 
 
@@ -3219,17 +3364,44 @@ def _svg_info(path: Path) -> dict:
         root = ET.fromstring(text)
         texts = [el for el in root.iter() if el.tag.split("}")[-1] == "text"]
         images = [el for el in root.iter() if el.tag.split("}")[-1] == "image"]
-        out = {"valid_xml": True, "text_elements": len(texts), "image_elements": len(images),
-               "width": root.attrib.get("width"), "height": root.attrib.get("height"),
-               "editable": len(texts) > 0 and len(texts) >= len(images)}
+        base64_bytes = 0
+        for el in images:
+            for v in el.attrib.values():
+                if "base64," in str(v):
+                    base64_bytes += len(str(v).split("base64,", 1)[1])
+        font_sizes = []
+        for m in re.finditer(r"font-size\s*[:=]\s*[\"']?([0-9.]+)\s*(?:px|pt)?", text):
+            try:
+                font_sizes.append(float(m.group(1)))
+            except Exception:
+                pass
+        families = sorted(set(re.findall(r"font-family\s*[:=]\s*[\"']?([^;\"'<]+)", text)))
+        text_content = " ".join("".join(el.itertext()) for el in texts)
+        out = {
+            "valid_xml": True, "text_elements": len(texts), "image_elements": len(images),
+            "base64_bytes": base64_bytes, "pure_vector": len(images) == 0,
+            "width": root.attrib.get("width"), "height": root.attrib.get("height"),
+            "viewBox": root.attrib.get("viewBox"),
+            "font_size_min": round(min(font_sizes), 2) if font_sizes else None,
+            "font_size_max": round(max(font_sizes), 2) if font_sizes else None,
+            "font_families": families,
+            "replacement_chars": text_content.count("\ufffd"),
+            "editable": len(texts) > 0 and len(texts) >= len(images),
+            "size_bytes": len(text.encode("utf-8")),
+        }
     except Exception as exc:
         out = {"valid_xml": False, "error": str(exc), "text_elements": 0, "image_elements": 0,
-               "editable": False}
+               "base64_bytes": 0, "pure_vector": False, "editable": False,
+               "replacement_chars": 0, "size_bytes": len(text.encode("utf-8"))}
     return out
 
 
 def audit_exports(out_dir: Path, figures: list, min_dpi: float = 300.0) -> dict:
-    """检查导出规格：PNG DPI、PDF 字体嵌入、SVG 文本可编辑、三个格式是否存在。"""
+    """检查导出规格：PNG DPI/像素尺寸/非空白、PDF 字体嵌入/页面尺寸、SVG 文本可编辑/纯矢量/最小字号。"""
+    spec = load_export_spec()
+    min_dpi = max(float(min_dpi or 300.0), float(((spec.get("dpi") or {}).get("min")) or 300.0))
+    min_font = float(((spec.get("font") or {}).get("min_pt")) or 5.0)
+    require_vector = bool((spec.get("svg") or {}).get("require_pure_vector", True))
     items = []
     all_ok = True
     for f in figures:
@@ -3250,39 +3422,67 @@ def audit_exports(out_dir: Path, figures: list, min_dpi: float = 300.0) -> dict:
                 info = _png_info(path)
                 info["exists"] = True
                 item["formats"]["png"] = info
-                item["checks"]["png_dpi_ge_min"] = bool(info.get("dpi") and info["dpi"] >= min_dpi - 0.5)
+                dpi_ok = bool(info.get("dpi_x") and info.get("dpi_y")
+                              and info["dpi_x"] >= min_dpi - 0.5 and info["dpi_y"] >= min_dpi - 0.5)
+                item["checks"]["png_dpi_ge_min"] = dpi_ok
                 item["checks"]["png_valid"] = bool(info.get("valid_header") and info.get("width"))
+                item["checks"]["png_not_blank"] = bool(info.get("is_blank") is False) if info.get("is_blank") is not None else True
                 if info.get("dpi") is None:
                     item["warnings"].append("PNG 无 pHYs DPI 元数据，无法核验分辨率")
+                if info.get("is_blank"):
+                    item["warnings"].append("PNG 像素统计接近空白图（std/nonwhite 过低）")
             elif fmt == "pdf":
                 info = _pdf_info(path)
                 info["exists"] = True
                 item["formats"]["pdf"] = info
                 item["checks"]["pdf_font_embedded"] = bool(info.get("font_embedded"))
                 item["checks"]["pdf_valid"] = bool(info.get("valid_header"))
+                item["checks"]["pdf_no_type3"] = not bool(info.get("has_type3"))
+                item["checks"]["pdf_single_page"] = int(info.get("pages") or 1) <= 1
                 if not info.get("font_embedded"):
                     item["warnings"].append("PDF 未检出嵌入字体（/FontFile2/3）")
                 if info.get("has_type3"):
                     item["warnings"].append("PDF 含 Type3 字体，部分期刊不接受")
+                if int(info.get("pages") or 1) > 1:
+                    item["warnings"].append(f"PDF 页数 {info.get('pages')} > 1")
             elif fmt == "svg":
                 info = _svg_info(path)
                 info["exists"] = True
                 item["formats"]["svg"] = info
                 item["checks"]["svg_editable_text"] = bool(info.get("editable"))
                 item["checks"]["svg_valid_xml"] = bool(info.get("valid_xml"))
+                item["checks"]["svg_pure_vector"] = bool(info.get("pure_vector")) if require_vector else True
+                item["checks"]["svg_no_replacement"] = int(info.get("replacement_chars") or 0) == 0
+                fmin = info.get("font_size_min")
+                item["checks"]["svg_min_font_ok"] = bool(fmin is None or float(fmin) >= min_font - 0.05)
                 if not info.get("editable"):
                     item["warnings"].append("SVG 未检出可编辑文本元素")
+                if info.get("image_elements"):
+                    item["warnings"].append(f"SVG 含 {info.get('image_elements')} 个位图/内嵌 base64（非纯矢量）")
+                if fmin is not None and float(fmin) < min_font - 0.05:
+                    item["warnings"].append(f"SVG 最小字号 {fmin}pt < 规范 {min_font}pt")
+            item["checks"][f"{fmt}_nonzero"] = path.stat().st_size > 0
         for extra in ("tsv", "csv", "caption_txt"):
             name = files.get(extra)
-            item["checks"][f"{extra}_exists"] = bool(name and (out_dir / name).exists())
-        item["passed"] = all(v for k, v in item["checks"].items() if k in (
+            p = out_dir / name if name else None
+            item["checks"][f"{extra}_exists"] = bool(p and p.exists())
+            if p and p.exists():
+                item["checks"][f"{extra}_nonzero"] = p.stat().st_size > 0
+        required_checks = (
             "png_exists", "pdf_exists", "svg_exists", "png_dpi_ge_min", "png_valid",
-            "pdf_font_embedded", "pdf_valid", "svg_editable_text", "svg_valid_xml"))
+            "png_not_blank", "pdf_font_embedded", "pdf_valid", "pdf_single_page", "pdf_no_type3",
+            "svg_editable_text", "svg_valid_xml", "svg_pure_vector", "svg_no_replacement",
+            "svg_min_font_ok", "png_nonzero", "pdf_nonzero", "svg_nonzero",
+            "tsv_exists", "csv_exists", "caption_txt_exists")
+        item["passed"] = all(bool(item["checks"].get(k, True)) for k in required_checks)
         if not item["passed"]:
             all_ok = False
         items.append(item)
-    return {"figures": items, "min_dpi": min_dpi, "all_passed": bool(all_ok),
-            "note": "通过解析文件头/元数据核验导出规格，不依赖外部工具。"}
+    return {"figures": items, "min_dpi": min_dpi, "min_font_pt": min_font,
+            "require_pure_vector": require_vector,
+            "spec_version": spec.get("version"),
+            "all_passed": bool(all_ok),
+            "note": "通过解析文件头/元数据/像素统计核验导出规格（PNG DPI/空白、PDF 字体/页面、SVG 矢量/字体/文本）。"}
 
 
 def audit_consistency(out_dir: Path, result: dict) -> dict:
@@ -3313,11 +3513,53 @@ def audit_consistency(out_dir: Path, result: dict) -> dict:
         checks["hashes_match"] = hash_ok
         # 2) 图注 txt 与 result 一致
         ct = files.get("caption_txt")
+        caption = str(f.get("caption") or "")
         if ct and (out_dir / ct).exists():
             txt = (out_dir / ct).read_text(encoding="utf-8").strip()
-            checks["caption_matches"] = txt == str(f.get("caption") or "").strip()
+            checks["caption_matches"] = txt == caption.strip()
         else:
             checks["caption_matches"] = False
+        # 2b) 图注与图内元素/请求交叉检查
+        req = f.get("request") or {}
+        ana = f.get("analysis") or {}
+        chart = f.get("actual_chart_type")
+        fr = req
+        panel = req.get("panel")
+        checks["caption_panel_matches"] = bool((not panel) or f"({panel})" in caption[:8])
+        axis_ok = True
+        has_lbl = bool(fr.get("x_label") or fr.get("y_label"))
+        if has_lbl and chart in ("comparison_points", "bar_with_error_points", "boxplot_points", "scatter_with_fit",
+                                 "line_series", "dual_axis", "histogram") and fr.get("x") and fr.get("y"):
+            for c in (fr.get("x"), fr.get("y")):
+                lbl = str(fr.get(f"{'y' if c == fr.get('y') else 'x'}_label") or c)
+                unit = str(fr.get(f"{'y' if c == fr.get('y') else 'x'}_unit") or fr.get("unit") or "")
+                full = _label_with_unit(lbl, unit)
+                if full not in caption and lbl not in caption:
+                    axis_ok = False
+                    warnings.append(f"图注缺少轴标签：{full}")
+        elif has_lbl and chart == "histogram" and fr.get("x"):
+            lbl = str(fr.get("x_label") or fr["x"])
+            if lbl not in caption:
+                axis_ok = False
+                warnings.append(f"图注缺少直方图轴标签：{lbl}")
+        checks["caption_axis_labels"] = axis_ok
+        err_req = str(req.get("error_bar") or "none").lower()
+        err_tokens = {"sd": ("标准差", "SD"), "se": ("标准误", "SE"), "ci95": ("95%", "CI")}
+        if err_req in err_tokens:
+            checks["caption_errorbar_matches"] = any(t in caption for t in err_tokens[err_req])
+        else:
+            checks["caption_errorbar_matches"] = True
+        n_vals = [int(x) for x in re.findall(r"(?:样本量：|n\s*=\s*)(\d+)", caption)]
+        ana_n = ana.get("n")
+        checks["caption_n_matches"] = bool(
+            not isinstance(ana_n, (int, float)) or not n_vals or int(ana_n) in n_vals)
+        if chart == "correlation_heatmap":
+            rng = ana.get("range")
+            if isinstance(rng, list) and len(rng) == 2:
+                checks["caption_colorbar_range"] = ("[-1, 1]" in caption or "[-1.0, 1.0]" in caption
+                                                    or f"[{rng[0]}, {rng[1]}]" in caption)
+            else:
+                checks["caption_colorbar_range"] = True
         # 3) 绘图 CSV 与图中分析量交叉核对
         chart = f.get("actual_chart_type")
         fr = f.get("request") or {}
@@ -3384,8 +3626,61 @@ def audit_consistency(out_dir: Path, result: dict) -> dict:
         if not passed:
             all_ok = False
         items.append({"figure_id": fid, "checks": checks, "warnings": warnings, "passed": passed})
-    return {"figures": items, "all_passed": bool(all_ok),
-            "note": "核对源数据→绘图 CSV→统计量→导出文件→图注/映射的逐元素一致性。"}
+    # 全局检查：代码/规则副本哈希、旧文件残留、必需文件、契约报告
+    global_checks, global_warnings = {}, []
+    evidence_map = result.get("quality_and_repro_evidence") or result.get("evidence_map") or result.get("evidence") or {}
+    try:
+        code_ok = True
+        for name, h in (evidence_map.get("script_hashes") or {}).items():
+            p = out_dir / "code" / name
+            if not p.exists() or _sha256_file(p) != h:
+                code_ok = False
+                global_warnings.append(f"输出 code/{name} 与 script_hashes 不一致")
+        global_checks["code_files_match_hashes"] = code_ok
+        rules_ok = True
+        for name, h in (evidence_map.get("rules_hashes") or {}).items():
+            p = out_dir / "rules" / name
+            if not p.exists() or _sha256_file(p) != h:
+                rules_ok = False
+                global_warnings.append(f"输出 rules/{name} 与 rules_hashes 不一致")
+        global_checks["rules_files_match_hashes"] = rules_ok
+    except Exception as exc:
+        global_checks["code_files_match_hashes"] = False
+        global_checks["rules_files_match_hashes"] = False
+        global_warnings.append(f"代码/规则哈希核对异常：{exc}")
+    referenced = set()
+    for f in figures:
+        for v in (f.get("files") or {}).values():
+            if v:
+                referenced.add(str(v))
+    stale = []
+    for p in sorted(out_dir.glob("figure_*")):
+        if p.is_file() and p.suffix in (".pdf", ".png", ".svg", ".tsv", ".csv", ".txt") and p.name not in referenced:
+            stale.append(p.name)
+    global_checks["no_stale_figure_files"] = len(stale) == 0
+    if stale:
+        global_warnings.append(f"发现未在 manifest 中引用的旧图件文件：{stale[:8]}")
+    required = ["result.json", "cleaned_data.tsv", "figure_manifest.json", "descriptive_statistics.json"]
+    missing_req = [n for n in required if not (out_dir / n).exists()]
+    global_checks["required_outputs_present"] = len(missing_req) == 0
+    if missing_req:
+        global_warnings.append(f"缺少必需输出：{missing_req}")
+    global_checks["contract_report_present"] = bool(result.get("contract_report")) or not result.get("output_contract")
+    global_checks["source_snapshot_present"] = (out_dir / "source_data_raw.json").exists()
+    manifest = result.get("figure_manifest") or []
+    if isinstance(manifest, list):
+        mitems = manifest
+    elif isinstance(manifest, dict):
+        mitems = manifest.get("figures") or []
+    else:
+        mitems = []
+    delivered_ids = [f.get("figure_id") for f in figures if f.get("status") == "delivered"]
+    global_checks["manifest_ids_match"] = [m.get("figure_id") for m in mitems] == delivered_ids
+    if not all(bool(v) for v in global_checks.values()):
+        all_ok = False
+    return {"figures": items, "global_checks": global_checks, "global_warnings": global_warnings,
+            "all_passed": bool(all_ok),
+            "note": "核对源数据→绘图 CSV→统计量→导出文件→图注/映射的逐元素一致性，并核对代码/规则哈希与输出文件清单。"}
 
 
 def audit_all(out_dir: Path, result: dict) -> dict:
@@ -3781,19 +4076,40 @@ def _copy_evidence_assets(out_dir: Path) -> dict:
     code_dir.mkdir(parents=True, exist_ok=True)
     rules_dir.mkdir(parents=True, exist_ok=True)
     copied = {"code": [], "rules": []}
-    for name in ("pipeline.py", "vizkit.py", "suggest_workorder.py", "validate.py", "audit.py"):
+    for name in ("pipeline.py", "vizkit.py", "suggest_workorder.py", "validate.py", "audit.py", "check_submission.py"):
         src = src_root / "scripts" / name
         if src.exists():
             dst = code_dir / name
             dst.write_bytes(src.read_bytes())
             copied["code"].append({"name": name, "sha256": _sha256_file(dst), "size_bytes": dst.stat().st_size})
-    for name in ("chart_choice.json", "palette.json", "theme.json"):
+    for name in ("chart_choice.json", "palette.json", "theme.json", "export_spec.json"):
         src = src_root / "rules" / name
         if src.exists():
             dst = rules_dir / name
             dst.write_bytes(src.read_bytes())
             copied["rules"].append({"name": name, "sha256": _sha256_file(dst), "size_bytes": dst.stat().st_size})
     return copied
+
+
+def _cleanup_stale_figure_files(out_dir: Path, figures: list) -> list:
+    """只清理输出目录中本次未被 manifest 引用的受管 figure_* 文件，返回被删除文件名。"""
+    referenced = set()
+    for f in figures:
+        for v in (f.get("files") or {}).values():
+            if v:
+                referenced.add(str(v))
+    removed = []
+    try:
+        for p in sorted(out_dir.glob("figure_*")):
+            if p.is_file() and p.suffix in (".pdf", ".png", ".svg", ".tsv", ".csv", ".txt") and p.name not in referenced:
+                try:
+                    p.unlink()
+                    removed.append(p.name)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return removed
 
 
 def run_pipeline(case_path: Path, task_path: Path | None, out_dir: Path, work_dir: Path) -> dict:
@@ -4014,8 +4330,13 @@ def run_pipeline(case_path: Path, task_path: Path | None, out_dir: Path, work_di
                         f"清洗：输入 {dq.get('n_rows_input')} 行 × {dq.get('n_columns')} 列；"
                         f"缺失列 {len(dq.get('missing') or {})}，重复行 {ndup}"]}
 
+    stale_removed = _cleanup_stale_figure_files(out_dir, figures)
+    if stale_removed:
+        uncertainty.append(f"已清理输出目录中旧的受管图件文件：{stale_removed[:8]}")
     result = build_result(case, figures, dq, evidence_map, data_to_visual_map, uncertainty, status,
                           change_records=change_records)
+    if stale_removed:
+        result["stale_files_removed"] = stale_removed
     result["dictionary_match"] = dictionary_match
     result["descriptive_statistics"] = desc
     result["statistics"]["descriptive"] = desc
