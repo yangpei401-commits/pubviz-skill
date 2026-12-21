@@ -1,6 +1,6 @@
 {
   "name": "pubviz-publication",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "可复用出版主题：字号、线宽、画布与导出默认值。SKILL.md 与 scripts/vizkit.py 共用本文件。",
   "palette": "Okabe-Ito (rules/palette.json)",
   "font": {
