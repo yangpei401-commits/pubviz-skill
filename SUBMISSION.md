@@ -1,4 +1,4 @@
-# pubviz —— 科研数据可视化 Skill（v1.4.0）
+# pubviz —— 科研数据可视化 Skill（v1.5.0）
 
 GitHub 仓库：https://github.com/yangpei401-commits/pubviz-skill
 
@@ -22,7 +22,7 @@ GitHub 仓库：https://github.com/yangpei401-commits/pubviz-skill
 4. **三格式导出与规范检查**：PDF（字体嵌入/单页/MediaBox 尺寸）+ 600 dpi PNG（双向 pHYs/像素尺寸/非空白）+ 纯矢量可编辑 SVG（无 `<image>`/base64、最小字号、无替换字符），以及绘图 TSV/CSV 与 `figure_N_caption.txt`；`rules/export_spec.json` 驱动 `export_audit.json`；归一化 PDF 日期与 SVG 随机 id，重复运行得到字节一致的交付件（`result.json` 仅 `generated_at` 不同）。
 5. **独立复核、审计与自检**：独立重算分组均值/SD/中位数/n、直方图统计、分类计数、折线/双轴点数、OLS/Pearson/相关矩阵、自行计算检验的 p 值，并记录 Cohen's d/Hedges' g/eta²；`artifact_audit.json` 核对哈希、图注↔轴标签/面板字母/误差线/n/色标范围、绘图 CSV、映射、代码/规则副本哈希、旧文件残留与 manifest；`palette_audit.json` 记录色差/灰度差/白底对比；`validate.py` 契约自检；`check_submission.py` 检查包文件/版本/密钥/GitHub URL；脚本与规则复制到输出 `code/`、`rules/` 并给出精确复跑命令。
 
-输入输出：读 `/input/case.json`（内联行或 CSV/TSV/JSON/SQLite）+ `/input/task.md`；写 `/app/output/result.json`（含 `case_id`、`figures`、`data_to_visual_map`、`change_records`、`dictionary_match`、`descriptive_statistics`、`contract_report`、`audits`、`figure_manifest`、`evidence_map`、`status`、`uncertainty` 及英文别名字段）、`report.md` 与全部图件；`skill.version=1.4.0`。
+输入输出：读 `/input/case.json`（内联行或 CSV/TSV/JSON/SQLite）+ `/input/task.md`；写 `/app/output/result.json`（含 `case_id`、`figures`、`data_to_visual_map`、`change_records`、`dictionary_match`、`descriptive_statistics`、`contract_report`、`audits`、`figure_manifest`、`evidence_map`、`status`、`uncertainty` 及英文别名字段）、`report.md` 与全部图件；`skill.version=1.5.0`。
 
 适用条件：数值/分类/时间序列的静态科研图件；不用于实验设计、统计方法创新、图像后期美化、交互式仪表盘。当前限制：不支持读 Excel/Parquet 或图像；分面 `facet` 未实现并显式记录 `format_gaps`；显著性检验仅 Welch t / 单因素 ANOVA + Holm；跨机器字节一致需相同 matplotlib/字体版本。
 
