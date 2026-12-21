@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 1.5.0
+
+- 修复组名数值/字符串不一致导致箱线图/散点叠加跳过全部组、只画空坐标轴的问题（Wine 整型 class 等）；新增 `_group_mask` 统一稳健组匹配；
+- 精确画布迭代：导出前根据 tight bbox 迭代调整画布，扣除 `pad_inches`，使 PNG/PDF/SVG 物理尺寸贴近请求 `width_mm/height_mm`（min 示例 89×62 mm 实测约 89.1×62.0 mm）；
+- `export_audit` 增加 PNG/PDF/SVG 宽高 mm 与请求尺寸容差校验、`png_dpi_ge_requested`；
+- 热图最小字号提升至 5 pt（避免与 `export_spec` 最小字号 5 pt 冲突），记录 `canvas_mm_requested`；
+- 新增渲染级 `visual_audit`（文本越界/重叠计数，写入 `figures[*]` 与 `figure_manifest.json`）；
+- 20 案例回归与确定性检查通过（Wine F1 箱线图/原始点恢复渲染，审计全部通过）。
+
 ## 1.4.0
 
 - 新增 `rules/export_spec.json`：机器可读导出规范（DPI、最小字号、纯矢量 SVG、PNG 空白阈值、PDF 单页、文件清单）；`export_audit` 以其为阈值基准并记录 `spec_version`；
