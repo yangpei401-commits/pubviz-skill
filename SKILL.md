@@ -5,7 +5,7 @@ description: 把科研数据表制成可投稿图件的确定性管线：声明�
 
 # 科研数据可视化（pubviz）
 
-GitHub 仓库：https://github.com/yangpei401-commits/pubviz-skill
+当前版本：pubviz 1.4.0；GitHub 仓库：https://github.com/yangpei401-commits/pubviz-skill
 
 目标不是"画出一张图"，而是让图上每个数据元素都能回到源数据，并让别人用随附快照与脚本重跑出同一交付件。本 Skill 的核心是 `scripts/vizkit.py` 的确定性管线；Agent 只需调用脚本，不必临时手写 matplotlib。
 
@@ -91,14 +91,14 @@ python3 -B /skills/weekly-skill/scripts/audit.py --out /app/output
 主题与字体：`rules/theme.json` 定义字号、线宽、默认画布与 DPI（输出 `rules/` 与 `theme_hash`）；默认 Okabe-Ito 配色 + viridis/RdBu_r。默认 DejaVu Sans；标签含 CJK 时自动查找真实中文字体（Noto Sans CJK SC、思源黑体、微软雅黑、黑体等）并记录；可用 `PUBVIZ_FONT=/path/to/font.ttf` 指定字体，或 `PUBVIZ_DISABLE_CJK=1` 强制走英文回退。若确实无 CJK 字体：标签/标题自动回退为英文标签或列名、图注保留中文说明，并记录 `font_warning=cjk_font_missing_fallback_ascii` 与 `label_fallback`，避免方框乱码；同时写入 `uncertainty`。
 
 ### 4. 三格式导出
-每图默认生成 `figure_N.pdf`（TrueType 字体嵌入）、`figure_N.png`（默认 600 dpi，不低于 300 dpi）、`figure_N.svg`（文本保留可编辑），以及 `figure_N.tsv/csv`、`figure_N_caption.txt`。导出后归一化 PDF 的 CreationDate/ModDate 与 SVG 的日期/随机 id，使同一输入重复运行得到字节一致的 PDF/PNG/SVG（`result.json` 仅 `generated_at` 不同）。请求不支持的格式记录为 `format_gaps`，不静默忽略也不伪造。
+每图默认生成 `figure_N.pdf`（TrueType 字体嵌入）、`figure_N.png`（默认 600 dpi，不低于 300 dpi）、`figure_N.svg`（文本可编辑、纯矢量色条，无 `<image>`/base64），以及 `figure_N.tsv/csv`、`figure_N_caption.txt`。导出后归一化 PDF 的 CreationDate/ModDate 与 SVG 的日期/随机 id，使同一输入重复运行得到字节一致的 PDF/PNG/SVG（`result.json` 仅 `generated_at` 不同）。请求不支持的格式记录为 `format_gaps`，不静默忽略也不伪造。独立导出审计由 `rules/export_spec.json` 驱动，阈值与检查结果写入 `export_audit.json`（`spec_version` 可追溯）。
 
 ### 5. 独立复核、审计与自检
 1. **科学表达**：图型、分组、单位、误差线、样本量与图注口径一致；
 2. **数值复核**：独立重算分组均值/SD/中位数/n、直方图样本量/均值/中位数、分类计数、堆叠总量、折线/双轴有效点数、OLS/Pearson、相关矩阵及自行计算的显著性 p 值，与图中记录比对；任一失败则整体降为 `partial` 并写入 `warnings`；
-3. **导出审计**（`export_audit.json`）：解析 PNG 头与 pHYs 元数据核对 ≥300 dpi、PDF `/FontFile2/3` 核对字体嵌入、SVG XML 解析核对可编辑文本元素与三格式/TSV/CSV/图注文件存在；
+3. **导出审计**（`export_audit.json`，阈值来自 `rules/export_spec.json`）：PNG 双向 pHYs DPI + 像素尺寸 + 非空白检测；PDF `/FontFile2/3` 字体嵌入、`/MediaBox` 页面 mm、页数、Type3 检查；SVG XML/可编辑文本/最小字号/纯矢量（无 `<image>` 与 base64 位图）/无替换字符检查；逐格式文件非零与 TSV/CSV/图注存在；
 4. **配色审计**（`palette_audit.json`）：Okabe-Ito 两两 CIELAB ΔE、sRGB 灰度差、白底对比度，记录低对比色；不改图；
-5. **元素一致性审计**（`artifact_audit.json`）：文件哈希、图注 txt、绘图 CSV 重算分组统计/OLS 斜率/直方图 n/分类计数与 `analysis`、`data_to_visual_map` 引用逐项核对；
+5. **元素一致性审计**（`artifact_audit.json`）：文件哈希、图注 txt、图注↔轴标签/面板字母/误差线/n/色标范围、绘图 CSV 重算分组统计/OLS 斜率/直方图 n/分类计数与 `analysis`、`data_to_visual_map` 引用逐项核对；全局核对 `code/`/`rules/` 副本哈希、旧图件残留、必需文件、manifest ID 与契约报告；
 6. **契约自检**（`validate.py`）：`case_id`、`output_contract` 字段、`status`/`evidence`/`uncertainty`、无 NaN/Inf、无占位串、`complete` 时不含 `not_produced`、证据字段齐全；
 7. **端到端复跑**：`evidence_map.reproduce_commands` 给出精确命令，可用随附快照、`code/` 与 `rules/` 重跑得到字节一致交付件（除 `generated_at`）。
 
@@ -107,7 +107,7 @@ python3 -B /skills/weekly-skill/scripts/audit.py --out /app/output
 ## 输出
 
 - `descriptive_statistics` / `descriptive_statistics.json`：全表连续列 n/均值/SD/分位数、分类列计数与最高频占比、时间列范围（清洗后有限值，不插补）；`figure_manifest.json`：图件 ID/面板/图型/文件/绝对路径/图注/QA；`report.md`：与 `result.json` 同源的人类可读报告；`artifacts`：输出目录文件清单（含绝对路径与字节数）；
-- `figures`：逐图路由、实际图型、选择/拒绝理由、误差线语义、文件与哈希、分析（均值/SD/SE/CI/中位数/四分位、OLS、分组拟合、相关矩阵、p 值、双轴/点样式、`color_encoding`）、图注、数值复核（`all_passed` 与逐项 checks）、排除行统计、`warnings`、`layout_adjustment`、`format_gaps`、字体回退标记；
+- `figures`：逐图路由、实际图型、选择/拒绝理由、误差线语义、文件与哈希、分析（均值/SD/SE/CI/中位数/四分位、OLS、分组拟合、相关矩阵、p 值、Cohen's d/Hedges' g/eta²、双轴/点样式、`color_encoding`）、图注、数值复核（`all_passed` 与逐项 checks）、排除行统计、`warnings`、`layout_adjustment`、`format_gaps`、字体回退标记；
 - `data_to_visual_map`：源列 → 视觉通道映射（位置/右轴/长度/颜色/形状/分面），可回指 `figure_N.csv`；
 - `change_records`：清洗、类型转换、哨兵/缺失替换、重复保留、逐图排除行、字典模糊匹配与布局调整的逐条记录；
 - `dictionary_match`、`contract_report`、`audits`（export/artifact/palette 三审计摘要与 `all_passed`）；
@@ -137,6 +137,7 @@ python3 -B /skills/weekly-skill/scripts/pipeline.py \
 | 环境缺少中文字体且标签含 CJK | 自动回退英文标签/列名并记录 `font_warning` 与 `label_fallback`，图注保留说明，不用方框乱码 |
 | 请求双轴但未提供 y2 | 按需求记录/回退并写入 `warnings`，不静默丢数据 |
 | 请求分面 `facet` | 单面板渲染并记录 `format_gaps` 与 warning |
+| 重跑同一输出目录且图数减少 | 仅清理旧 manifest 未引用的受管 `figure_*` 文件，并记录 `stale_files_removed` |
 | 请求不支持的导出格式 | 记录 `format_gaps` 并交付默认三格式，不判 partial、不静默 |
 | 任务提供显著性结果 | 透传渲染并注明未计算；分组名匹配不到时写 warning |
 | 任务要求计算显著性 | Welch/ANOVA+Holm，结果写入 analysis 与图注，不伪造星号 |
@@ -153,6 +154,14 @@ python3 -B /skills/weekly-skill/scripts/pipeline.py \
 - 不保证与特定期刊模板逐像素一致；主题通过 `rules/theme.json` 调整；
 - 依赖 matplotlib 渲染；但确定性导出已做时间戳/ID 归一化，跨机器需相同 matplotlib/font 版本才保证字节一致。
 
+## 导出规范与文件检查
+
+- 目标规格：`rules/export_spec.json`（默认 89×60 mm、≥300 dpi、最小字号 5 pt、PDF 字体嵌入且单页、SVG 纯矢量无 `<image>`/base64、PNG 非空白）；
+- 独立审计：`python3 -B /skills/weekly-skill/scripts/audit.py --out /app/output` 生成/刷新 `export_audit.json`、`artifact_audit.json`、`palette_audit.json`，任一失败整体状态降为 `partial`；
+- 提交包自检：`python3 -B /skills/weekly-skill/scripts/check_submission.py --dir /skills/weekly-skill` 检查 ≤50 文本文件、单文件 ≤500 KB、总计 ≤2 MB、无符号链接/缓存/密钥、版本一致与 GitHub URL；
+- 视觉/数值复核：逐图 `qa.numerical_recheck` 独立重算分组统计/直方图/OLS/分组 OLS/相关矩阵/检验 p 值；统计量额外给出 Cohen's d、Hedges' g 与 ANOVA eta²；`report.md` 与 `result.json` 同源；
+- 绝对路径（`files_abs`/`output_dir`）仅在标准 `/app/output` 环境写入；本机其他输出目录使用相对文件名，保证不同目录重跑 `result.json`（除 `generated_at`）一致。
+
 ## 方法来源与许可
 
 - 图型路由：`rules/chart_choice.json`；配色：`rules/palette.json`（Okabe-Ito + viridis + RdBu_r）；出版主题：`rules/theme.json`；
@@ -161,4 +170,4 @@ python3 -B /skills/weekly-skill/scripts/pipeline.py \
 
 ## 文件清单
 
-`SKILL.md`、`README.md`、`INSTALL.md`、`CHANGELOG.md`、`SUBMISSION.md`、`RUBRIC_CHECKLIST.md`、`GITHUB_URL.txt`、`requirements.txt`、`scripts/{vizkit,pipeline,suggest_workorder,validate,audit}.py`、`rules/{chart_choice,palette,theme}.json`、`examples/min_example/{input/case.json,README.md,EXAMPLE_OUTPUT.md}`。全部为文本文件，共 19 个文件、约 230 KB，符合限制（≤50 文件、单文件 ≤500 KB、总计 ≤2 MB、无符号链接）。
+`SKILL.md`、`README.md`、`INSTALL.md`、`CHANGELOG.md`、`SUBMISSION.md`、`RUBRIC_CHECKLIST.md`、`GITHUB_URL.txt`、`requirements.txt`、`scripts/{vizkit,pipeline,suggest_workorder,validate,audit,check_submission}.py`、`rules/{chart_choice,palette,theme,export_spec}.json`、`examples/min_example/{input/case.json,README.md,EXAMPLE_OUTPUT.md}`。全部为文本文件，共 21 个文件、约 270 KB，符合限制（≤50 文件、单文件 ≤500 KB、总计 ≤2 MB、无符号链接）。
