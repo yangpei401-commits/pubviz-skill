@@ -1,0 +1,36 @@
+{
+  "name": "pubviz-export-spec",
+  "version": "1.4.0",
+  "description": "科研绘图规范导出与文件检查阈值；audit.py 与 export_audit 以本文件为基准。",
+  "width_mm": {"default": 89, "min": 60, "max": 190},
+  "height_mm": {"default": 60, "max": 260},
+  "dpi": {"min": 300, "default": 600},
+  "font": {
+    "min_pt": 5.0,
+    "recommended_min_pt": 6.0,
+    "require_embedded_pdf": true,
+    "require_editable_svg_text": true,
+    "forbid_replacement_char": true
+  },
+  "svg": {
+    "require_pure_vector": true,
+    "max_image_elements": 0,
+    "max_base64_bytes": 0
+  },
+  "png": {
+    "require_not_blank": true,
+    "min_std": 0.004,
+    "min_nonwhite_fraction": 0.002
+  },
+  "pdf": {
+    "require_single_page": true,
+    "allow_type3": false,
+    "tolerance_mm": 2.0
+  },
+  "line": {"min_width_pt": 0.35},
+  "files": {
+    "formats": ["pdf", "png", "svg"],
+    "extras": ["tsv", "csv", "caption_txt"],
+    "required_outputs": ["result.json", "cleaned_data.tsv", "figure_manifest.json", "report.md", "export_audit.json", "artifact_audit.json", "palette_audit.json", "validate_report.json"]
+  }
+}
