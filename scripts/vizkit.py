@@ -2009,6 +2009,10 @@ def _export(fig, base: Path, dpi: int, formats=("pdf", "png", "svg")) -> dict:
         path = base.with_suffix(f".{fmt}")
         if fmt == "png":
             fig.savefig(path, dpi=dpi_use, bbox_inches="tight", pad_inches=0.02)
+        elif fmt == "pdf":
+            fig.savefig(path, bbox_inches="tight", pad_inches=0.02,
+                        metadata={"Title": base.stem, "Author": "pubviz",
+                                  "Creator": "pubviz", "Producer": "pubviz"})
         else:
             fig.savefig(path, bbox_inches="tight", pad_inches=0.02)
         if fmt == "pdf":
