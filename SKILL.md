@@ -5,7 +5,7 @@ description: 把科研数据表制成可投稿图件的确定性管线：声明�
 
 # 科研数据可视化（pubviz）
 
-当前版本：pubviz 1.4.0；GitHub 仓库：https://github.com/yangpei401-commits/pubviz-skill
+当前版本：pubviz 1.5.0；GitHub 仓库：https://github.com/yangpei401-commits/pubviz-skill
 
 目标不是"画出一张图"，而是让图上每个数据元素都能回到源数据，并让别人用随附快照与脚本重跑出同一交付件。本 Skill 的核心是 `scripts/vizkit.py` 的确定性管线；Agent 只需调用脚本，不必临时手写 matplotlib。
 
@@ -96,7 +96,7 @@ python3 -B /skills/weekly-skill/scripts/audit.py --out /app/output
 ### 5. 独立复核、审计与自检
 1. **科学表达**：图型、分组、单位、误差线、样本量与图注口径一致；
 2. **数值复核**：独立重算分组均值/SD/中位数/n、直方图样本量/均值/中位数、分类计数、堆叠总量、折线/双轴有效点数、OLS/Pearson、相关矩阵及自行计算的显著性 p 值，与图中记录比对；任一失败则整体降为 `partial` 并写入 `warnings`；
-3. **导出审计**（`export_audit.json`，阈值来自 `rules/export_spec.json`）：PNG 双向 pHYs DPI + 像素尺寸 + 非空白检测；PDF `/FontFile2/3` 字体嵌入、`/MediaBox` 页面 mm、页数、Type3 检查；SVG XML/可编辑文本/最小字号/纯矢量（无 `<image>` 与 base64 位图）/无替换字符检查；逐格式文件非零与 TSV/CSV/图注存在；
+3. **导出审计**（`export_audit.json`，阈值来自 `rules/export_spec.json`）：PNG 双向 pHYs DPI + 像素尺寸 + 非空白检测；PDF `/FontFile2/3` 字体嵌入、`/MediaBox` 页面 mm、页数、Type3 检查；SVG XML/可编辑文本/最小字号/纯矢量（无 `<image>` 与 base64 位图）/无替换字符检查；PNG/PDF/SVG 宽高 mm 与请求 `width_mm/height_mm` 容差核对；逐格式文件非零与 TSV/CSV/图注存在；导出前迭代调整画布使 tight 输出物理尺寸贴近请求值；渲染级 `visual_audit` 记录文本越界/重叠计数；
 4. **配色审计**（`palette_audit.json`）：Okabe-Ito 两两 CIELAB ΔE、sRGB 灰度差、白底对比度，记录低对比色；不改图；
 5. **元素一致性审计**（`artifact_audit.json`）：文件哈希、图注 txt、图注↔轴标签/面板字母/误差线/n/色标范围、绘图 CSV 重算分组统计/OLS 斜率/直方图 n/分类计数与 `analysis`、`data_to_visual_map` 引用逐项核对；全局核对 `code/`/`rules/` 副本哈希、旧图件残留、必需文件、manifest ID 与契约报告；
 6. **契约自检**（`validate.py`）：`case_id`、`output_contract` 字段、`status`/`evidence`/`uncertainty`、无 NaN/Inf、无占位串、`complete` 时不含 `not_produced`、证据字段齐全；
