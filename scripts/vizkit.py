@@ -35,6 +35,7 @@ try:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    import matplotlib.text as mpl_text
     from matplotlib import font_manager
 except Exception as _e:  # pragma: no cover
     plt = None
@@ -50,7 +51,7 @@ except Exception:  # pragma: no cover
 
 MM_PER_INCH = 25.4
 SEED = 20240101
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 # ---- 色盲安全 / 灰度可辨配色 ----
 OKABE_ITO = [
@@ -945,6 +946,22 @@ def _finite_numeric(series) -> np.ndarray:
     return vals[np.isfinite(vals)]
 
 
+def _group_mask(s, g):
+    """稳健的组匹配：兼容 pandas 数值型分组与字符串化组名（如 class 1 vs '1'）。"""
+    try:
+        out = s.astype(str) == str(g)
+    except Exception:
+        out = pd.Series(False, index=s.index)
+    try:
+        gv = float(g)
+        sn = pd.to_numeric(s, errors="coerce").to_numpy(dtype=float)
+        num = np.isfinite(sn) & np.isclose(sn, gv, rtol=0.0, atol=1e-12)
+        out = out | pd.Series(num, index=s.index)
+    except Exception:
+        pass
+    return out.fillna(False)
+
+
 def group_stats(df, x: str, y: str, error_bar: str = "none") -> list:
     """分组统计：n, mean, sd, se, ci95, median, q1, q3, min, max。"""
     out = []
@@ -958,7 +975,7 @@ def group_stats(df, x: str, y: str, error_bar: str = "none") -> list:
             seen.add(v)
             groups.append(v)
     for name in groups:
-        grp = df[df[x] == name]
+        grp = df.loc[_group_mask(df[x], name)]
         vals = _finite_numeric(grp[y])
         n = int(len(vals))
         mean = float(np.mean(vals)) if n else None
@@ -1157,7 +1174,7 @@ def compute_group_significance(df, x: str, y: str, alpha: float = 0.05) -> dict:
     """对分类 x 的连续 y 做组间检验：2 组用 Welch t；>=3 组用 ANOVA + 两两 Welch（Holm）。"""
     names, samples = [], []
     for g in df[x].dropna().unique():
-        vals = _finite_numeric(df[df[x] == g][y])
+        vals = _finite_numeric(df.loc[_group_mask(df[x], g)][y])
         if len(vals) >= 1:
             names.append(str(g))
             samples.append(vals)
@@ -2001,10 +2018,34 @@ def _normalize_svg(path: Path):
         pass
 
 
-def _export(fig, base: Path, dpi: int, formats=("pdf", "png", "svg")) -> dict:
-    """导出 PDF/PNG/SVG；PNG 不低于 300 dpi；PDF/SVG 做确定性规范化。"""
+def _export(fig, base: Path, dpi: int, formats=("pdf", "png", "svg"), target_mm=None) -> dict:
+    """导出 PDF/PNG/SVG；PNG 不低于 300 dpi；PDF/SVG 做确定性规范化。
+
+    target_mm=(w_mm, h_mm) 时，迭代调整画布使 tight 导出后的物理尺寸尽量等于请求值，
+    避免 bbox_inches='tight' 裁掉留白导致尺寸偏离期刊栏宽。
+    """
     files = {}
     dpi_use = max(300, int(dpi or 600))
+    if target_mm:
+        try:
+            # savefig 的 pad_inches=0.02 会在两侧各加 0.02 in，迭代时先扣除
+            pad_mm = 2.0 * 0.02 * 25.4
+            tw = max(0.5, (float(target_mm[0]) - pad_mm) / 25.4)
+            th = max(0.5, (float(target_mm[1]) - pad_mm) / 25.4)
+            if tw > 0 and th > 0:
+                for _ in range(5):
+                    fig.canvas.draw()
+                    bb = fig.get_tightbbox(fig.canvas.get_renderer())
+                    if bb is None or bb.width <= 0 or bb.height <= 0:
+                        break
+                    dw, dh = abs(float(bb.width) - tw), abs(float(bb.height) - th)
+                    if dw < 0.004 and dh < 0.004:
+                        break
+                    fw, fh = fig.get_size_inches()
+                    fig.set_size_inches(max(1.5, fw * tw / float(bb.width)),
+                                        max(1.2, fh * th / float(bb.height)))
+        except Exception:
+            pass
     for fmt in formats:
         path = base.with_suffix(f".{fmt}")
         if fmt == "png":
@@ -2041,7 +2082,7 @@ def _render_comparison_points(fig, ax, df, fr, dd, stats, err_type, horizontal=F
     groups = [g["x"] for g in stats]
     jitter = np.random.RandomState(SEED)
     for i, name in enumerate(groups):
-        vals = _finite_numeric(df[df[x] == name][y])
+        vals = _finite_numeric(df.loc[_group_mask(df[x], name)][y])
         if len(vals):
             jx = jitter.normal(0, 0.03, len(vals))
             if horizontal:
@@ -2088,7 +2129,7 @@ def _render_comparison_points(fig, ax, df, fr, dd, stats, err_type, horizontal=F
 def _render_boxplot_points(fig, ax, df, fr, dd, stats, horizontal=False):
     x, y = fr["x"], fr["y"]
     groups = [g["x"] for g in stats]
-    data = [_finite_numeric(df[df[x] == g][y]) for g in groups]
+    data = [_finite_numeric(df.loc[_group_mask(df[x], g)][y]) for g in groups]
     valid_pos = [i for i, d in enumerate(data) if len(d) > 0]
     valid_data = [data[i] for i in valid_pos]
     skipped = [groups[i] for i, d in enumerate(data) if len(d) == 0]
@@ -2158,7 +2199,7 @@ def _render_bar_with_error_points(fig, ax, df, fr, dd, stats, err_type, horizont
                error_kw=dict(ecolor="black", elinewidth=1.0, capthick=1.0), zorder=2)
     jitter = np.random.RandomState(SEED)
     for i, name in enumerate(groups):
-        vals = _finite_numeric(df[df[x] == name][y])
+        vals = _finite_numeric(df.loc[_group_mask(df[x], name)][y])
         if len(vals):
             jx = jitter.normal(0, 0.05, len(vals))
             if horizontal:
@@ -2430,12 +2471,12 @@ def _render_histogram(fig, ax, df, fr, dd):
     if group:
         cats = list(dict.fromkeys(df[group].dropna().tolist()))
         for i, c in enumerate(cats):
-            sv = _finite_numeric(df[df[group] == c][x])
+            sv = _finite_numeric(df.loc[_group_mask(df[group], c)][x])
             if len(sv):
                 ax.hist(sv, bins=nbins, alpha=0.55, color=OKABE_ITO[i % len(OKABE_ITO)], label=str(c))
         if cats:
             ax.legend(frameon=False, ncol=2 if len(cats) > 6 else 1)
-        extra["group_counts"] = {str(c): int(len(_finite_numeric(df[df[group] == c][x]))) for c in cats}
+        extra["group_counts"] = {str(c): int(len(_finite_numeric(df.loc[_group_mask(df[group], c)][x]))) for c in cats}
     else:
         ax.hist(vals, bins=nbins, color=OKABE_ITO[0], edgecolor="white", linewidth=0.4)
     if n:
@@ -2534,7 +2575,7 @@ def _render_correlation_heatmap(fig, ax, df, fr, dd):
                        edgecolors="#FFFFFF", linewidth=0.4)
     ax.set_xlim(-0.5, n - 0.5)
     ax.set_ylim(n - 0.5, -0.5)
-    fs = float(max(4.5, min(7.5, 7.5 - (n - 5) * 0.25))) if n > 5 else 7.5
+    fs = float(max(5.0, min(7.5, 7.5 - (n - 5) * 0.25))) if n > 5 else 7.5
     ax.set_xticks(range(n))
     ax.set_xticklabels(labels, rotation=90)
     ax.set_yticks(range(n))
@@ -2542,7 +2583,7 @@ def _render_correlation_heatmap(fig, ax, df, fr, dd):
     ax.tick_params(axis="both", labelsize=fs)
     _add_vector_colorbar(ax, -1.0, 1.0, DIVERGING_CMAP, "Pearson r")
     annotate = n <= 12
-    ann_fs = float(max(4.0, min(6.5, 6.5 - max(0, n - 6) * 0.25)))
+    ann_fs = float(max(5.0, min(6.5, 6.5 - max(0, n - 6) * 0.25)))
     if annotate:
         for i in range(n):
             for j in range(n):
@@ -2886,8 +2927,57 @@ def _render_figure(fr: dict, df, dd: dict, venue: dict, out_dir: Path, work_dir:
             ax.annotate(str(fr["panel"]), xy=(0, 1), xycoords="axes fraction",
                         xytext=(-12, 6), textcoords="offset points", fontsize=10, fontweight="bold", va="bottom")
 
+        # 渲染级版式检查：文本越界/重叠（仅告警，不阻断出图；结果写入 visual_audit）
+        try:
+            fig.canvas.draw()
+            rend = fig.canvas.get_renderer()
+            fb = fig.bbox
+            try:
+                tb = fig.get_tightbbox(rend)
+                if tb is not None:
+                    fb = tb.transformed(fig.dpi_scale_trans)
+            except Exception:
+                pass
+            texts = []
+            for t in fig.findobj(mpl_text.Text):
+                try:
+                    if not t.get_visible() or not str(t.get_text() or "").strip():
+                        continue
+                    bb = t.get_window_extent(rend)
+                    if bb.width <= 0 or bb.height <= 0:
+                        continue
+                    texts.append((str(t.get_text()), bb))
+                except Exception:
+                    continue
+            clipped = [s for s, b in texts if b.x0 < fb.x0 - 1 or b.y0 < fb.y0 - 1
+                       or b.x1 > fb.x1 + 1 or b.y1 > fb.y1 + 1]
+            overlaps = []
+            for i in range(len(texts)):
+                si, bi = texts[i]
+                for j in range(i + 1, len(texts)):
+                    sj, bj = texts[j]
+                    if len(si.strip()) <= 3 or len(sj.strip()) <= 3:
+                        continue
+                    if si == sj and abs(bi.x0 - bj.x0) < 1 and abs(bi.y0 - bj.y0) < 1:
+                        continue
+                    ix = max(0.0, min(bi.x1, bj.x1) - max(bi.x0, bj.x0))
+                    iy = max(0.0, min(bi.y1, bj.y1) - max(bi.y0, bj.y0))
+                    if ix <= 0 or iy <= 0:
+                        continue
+                    area = ix * iy
+                    min_area = max(1.0, min(bi.width * bi.height, bj.width * bj.height))
+                    if area / min_area > 0.45:
+                        overlaps.append([si[:30], sj[:30]])
+            va = {"text_count": len(texts), "clipped_texts": clipped[:8],
+                  "overlap_pairs": overlaps[:8], "overlap_count": len(overlaps),
+                  "clipped_count": len(clipped)}
+            rec["visual_audit"] = va
+        except Exception as exc:
+            rec["visual_audit"] = {"error": str(exc)}
+
         base = out_dir / f"figure_{fid}"
-        files = _export(fig, base, dpi)
+        rec["canvas_mm_requested"] = {"width": width_mm, "height": height_mm}
+        files = _export(fig, base, dpi, target_mm=(width_mm, height_mm))
         rec["files"] = {k: str(v.name) for k, v in files.items()}
         for k, v in files.items():
             if v.exists():
@@ -3381,10 +3471,28 @@ def _svg_info(path: Path) -> dict:
                 pass
         families = sorted(set(re.findall(r"font-family\s*[:=]\s*[\"']?([^;\"'<]+)", text)))
         text_content = " ".join("".join(el.itertext()) for el in texts)
+        def _svg_dim_mm(v):
+            try:
+                s = str(v or "").strip().lower()
+                if s.endswith("pt"):
+                    return round(float(s[:-2]) * 25.4 / 72.0, 2)
+                if s.endswith("mm"):
+                    return round(float(s[:-2]), 2)
+                if s.endswith("cm"):
+                    return round(float(s[:-2]) * 10.0, 2)
+                if s.endswith("in"):
+                    return round(float(s[:-2]) * 25.4, 2)
+                if s.endswith("px"):
+                    return round(float(s[:-2]) * 25.4 / 96.0, 2)
+                return round(float(s) * 25.4 / 72.0, 2)
+            except Exception:
+                return None
         out = {
             "valid_xml": True, "text_elements": len(texts), "image_elements": len(images),
             "base64_bytes": base64_bytes, "pure_vector": len(images) == 0,
             "width": root.attrib.get("width"), "height": root.attrib.get("height"),
+            "width_mm": _svg_dim_mm(root.attrib.get("width")),
+            "height_mm": _svg_dim_mm(root.attrib.get("height")),
             "viewBox": root.attrib.get("viewBox"),
             "font_size_min": round(min(font_sizes), 2) if font_sizes else None,
             "font_size_max": round(max(font_sizes), 2) if font_sizes else None,
@@ -3414,6 +3522,8 @@ def audit_exports(out_dir: Path, figures: list, min_dpi: float = 300.0) -> dict:
         fid = f.get("figure_id")
         files = f.get("files") or {}
         item = {"figure_id": fid, "formats": {}, "checks": {}, "warnings": []}
+        target = f.get("canvas_mm_requested") or {}
+        tol_mm = float(((spec.get("pdf") or {}).get("tolerance_mm")) or 2.0)
         for fmt in ("png", "pdf", "svg"):
             name = files.get(fmt)
             path = out_dir / name if name else None
@@ -3431,6 +3541,13 @@ def audit_exports(out_dir: Path, figures: list, min_dpi: float = 300.0) -> dict:
                 item["checks"]["png_dpi_ge_min"] = dpi_ok
                 item["checks"]["png_valid"] = bool(info.get("valid_header") and info.get("width"))
                 item["checks"]["png_not_blank"] = bool(info.get("is_blank") is False) if info.get("is_blank") is not None else True
+                if target.get("width") and info.get("width_mm") is not None:
+                    item["checks"]["png_width_mm_matches"] = abs(float(info["width_mm"]) - float(target["width"])) <= tol_mm
+                if target.get("height") and info.get("height_mm") is not None:
+                    item["checks"]["png_height_mm_matches"] = abs(float(info["height_mm"]) - float(target["height"])) <= tol_mm
+                req_dpi = (f.get("request") or {}).get("dpi")
+                if req_dpi:
+                    item["checks"]["png_dpi_ge_requested"] = bool(info.get("dpi_x") and info["dpi_x"] >= float(req_dpi) - 0.5)
                 if info.get("dpi") is None:
                     item["warnings"].append("PNG 无 pHYs DPI 元数据，无法核验分辨率")
                 if info.get("is_blank"):
@@ -3443,6 +3560,10 @@ def audit_exports(out_dir: Path, figures: list, min_dpi: float = 300.0) -> dict:
                 item["checks"]["pdf_valid"] = bool(info.get("valid_header"))
                 item["checks"]["pdf_no_type3"] = not bool(info.get("has_type3"))
                 item["checks"]["pdf_single_page"] = int(info.get("pages") or 1) <= 1
+                if target.get("width") and info.get("page_width_mm") is not None:
+                    item["checks"]["pdf_width_mm_matches"] = abs(float(info["page_width_mm"]) - float(target["width"])) <= tol_mm
+                if target.get("height") and info.get("page_height_mm") is not None:
+                    item["checks"]["pdf_height_mm_matches"] = abs(float(info["page_height_mm"]) - float(target["height"])) <= tol_mm
                 if not info.get("font_embedded"):
                     item["warnings"].append("PDF 未检出嵌入字体（/FontFile2/3）")
                 if info.get("has_type3"):
@@ -3459,6 +3580,10 @@ def audit_exports(out_dir: Path, figures: list, min_dpi: float = 300.0) -> dict:
                 item["checks"]["svg_no_replacement"] = int(info.get("replacement_chars") or 0) == 0
                 fmin = info.get("font_size_min")
                 item["checks"]["svg_min_font_ok"] = bool(fmin is None or float(fmin) >= min_font - 0.05)
+                if target.get("width") and info.get("width_mm") is not None:
+                    item["checks"]["svg_width_mm_matches"] = abs(float(info["width_mm"]) - float(target["width"])) <= tol_mm
+                if target.get("height") and info.get("height_mm") is not None:
+                    item["checks"]["svg_height_mm_matches"] = abs(float(info["height_mm"]) - float(target["height"])) <= tol_mm
                 if not info.get("editable"):
                     item["warnings"].append("SVG 未检出可编辑文本元素")
                 if info.get("image_elements"):
@@ -3477,6 +3602,9 @@ def audit_exports(out_dir: Path, figures: list, min_dpi: float = 300.0) -> dict:
             "png_not_blank", "pdf_font_embedded", "pdf_valid", "pdf_single_page", "pdf_no_type3",
             "svg_editable_text", "svg_valid_xml", "svg_pure_vector", "svg_no_replacement",
             "svg_min_font_ok", "png_nonzero", "pdf_nonzero", "svg_nonzero",
+            "png_width_mm_matches", "png_height_mm_matches",
+            "pdf_width_mm_matches", "pdf_height_mm_matches",
+            "svg_width_mm_matches", "svg_height_mm_matches", "png_dpi_ge_requested",
             "tsv_exists", "csv_exists", "caption_txt_exists")
         item["passed"] = all(bool(item["checks"].get(k, True)) for k in required_checks)
         if not item["passed"]:
@@ -3805,6 +3933,8 @@ def figure_manifest(figures: list) -> list:
         "caption_file": (f.get("files") or {}).get("caption_txt"),
         "csv": (f.get("files") or {}).get("csv"), "tsv": (f.get("files") or {}).get("tsv"),
         "qa_numerical_recheck_passed": ((f.get("qa") or {}).get("numerical_recheck") or {}).get("all_passed"),
+        "canvas_mm_requested": f.get("canvas_mm_requested"),
+        "visual_audit": f.get("visual_audit"),
         "caption": f.get("caption"),
     } for f in figures]
 
