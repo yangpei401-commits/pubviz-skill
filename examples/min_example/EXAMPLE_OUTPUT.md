@@ -10,4 +10,4 @@
 - **F1 `bar_with_error_points`**：`(A)；三个站点的产量比较；横轴：站点；纵轴：产量 (mg/L)；误差线：标准差(SD, n-1)；样本量：23；...`，独立数值复核 `all_passed=true`。
 - **F2 `scatter_with_fit`**：`(B)；产量与平均温度的关系；横轴：平均温度 (°C)；纵轴：产量 (mg/L)；分组/颜色：站点（颜色+形状/线型区分，图例对应）；总体 OLS：y = 1.48x + 7.08，r = 0.778，n = 23；...`，独立数值复核 `all_passed=true`。
 
-预期审计结果：`export_audit`（PNG DPI、PDF 字体嵌入、SVG 可编辑文本）、`artifact_audit`（哈希/图注/绘图 CSV/映射一致）、`palette_audit`（Okabe-Ito 色差与灰度差）均通过。
+预期审计结果：`export_audit`（PNG 双向 DPI/像素尺寸/非空白、PDF 单页/嵌入字体/MediaBox、SVG 可编辑文本/最小字号/纯矢量无 `<image>`/base64、文件非零）、`artifact_audit`（哈希、图注↔轴标签/面板/误差线/n、绘图 CSV、映射、代码/规则副本哈希、旧文件残留与 manifest 一致）、`palette_audit`（Okabe-Ito 色差与灰度差）均通过；提交包可用 `scripts/check_submission.py --dir .` 自检（21 个文本文件、<2 MB、无符号链接/缓存/密钥、版本一致）。
