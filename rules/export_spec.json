@@ -1,6 +1,6 @@
 {
   "name": "pubviz-export-spec",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "科研绘图规范导出与文件检查阈值；audit.py 与 export_audit 以本文件为基准。",
   "width_mm": {"default": 89, "min": 60, "max": 190},
   "height_mm": {"default": 60, "max": 260},
