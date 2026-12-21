@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 1.4.0
+
+- 新增 `rules/export_spec.json`：机器可读导出规范（DPI、最小字号、纯矢量 SVG、PNG 空白阈值、PDF 单页、文件清单）；`export_audit` 以其为阈值基准并记录 `spec_version`；
+- 增强导出审计：PNG 双向 pHYs DPI、像素宽高 mm、像素 std/非白占比非空白检测；PDF `/MediaBox` 页面 mm、页数、Type3、元数据字段；SVG 纯矢量（无 `<image>`/base64）、可编辑文本数、最小/最大字号、字体族、替换字符；逐格式文件非零与 TSV/CSV/图注存在；
+- 相关系数热图改用 `pcolormesh` + 纯矢量矩形色条；散点连续色阶改用矢量矩形 colorbar，SVG 无位图内嵌（全部 20 案例 `svg_pure_vector` 通过）；
+- 一致性审计增强：图注↔面板字母/轴标签/误差线语义/样本量/色标范围交叉检查；全局核对 `code/` 与 `rules/` 副本哈希、旧 `figure_*` 残留、必需输出文件、manifest ID 一致与契约报告；
+- 重跑输出目录时仅清理未引用的受管 `figure_*` 旧文件并记录 `stale_files_removed`；
+- 显著性统计增加 Cohen's d、Hedges' g 与 ANOVA eta²；
+- 新增 `scripts/check_submission.py`：检查文件数/单文件大小/总大小/纯文本/无符号链接/无缓存/无密钥/版本一致/SKILL frontmatter/GitHub URL；
+- 文档与示例同步更新；20 案例回归与确定性检查通过。
+
 ## 1.3.0
 
 - 列类型语义修正：`class`/`target`/`group` 等低基数整型标签列判为分类；`Age`/`time`/`dose` 等有序低基数连续列保持连续（Concrete 的 11 个龄期不再被误判为无序分类）；
