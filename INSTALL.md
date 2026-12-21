@@ -39,4 +39,4 @@ python3 -B scripts/validate.py --case examples/min_example/input/case.json --res
 
 ## 版本
 
-当前 `pubviz 1.3.0`（`SKILL.md`、`scripts/vizkit.py`、`rules/theme.json` 一致）。变更见 `CHANGELOG.md`。
+当前 `pubviz 1.4.0`（`SKILL.md`、`scripts/vizkit.py`、`rules/theme.json`、`rules/export_spec.json` 一致）。变更见 `CHANGELOG.md`。
